@@ -1,0 +1,17 @@
+{
+  "job_definition": {
+    "operation": "prepare_ml_splits",
+    "parameters": {
+      "target_column": "late_payment",
+      "numeric_columns": ["invoice_amount", "account_age_months"],
+      "categorical_columns": ["customer_segment", "region"],
+      "train_percent": 70,
+      "validation_percent": 15,
+      "seed": 42,
+      "imputation": "median",
+      "scaling": "standard",
+      "balance": true
+    },
+    "max_attempts": 1
+  }
+}

@@ -1,0 +1,1182 @@
+openapi: 3.0.3
+info:
+  title: Cliosight platform API (proposed, not implemented)
+  version: 1.0.0-draft.1
+  description: |
+    Design proposal for a shared Python SDK and web application backend.
+    NONE of these /v1 routes exist in this prototype. Names, limits, authorization,
+    provider support and lifecycle policies require product approval.
+    example.invalid addresses are deliberately nonfunctional placeholders.
+    See api-guide.md for cross-field validation, consistency and security rules.
+x-implementation-status: proposed
+servers:
+  - url: https://api.example.invalid/v1
+    description: Placeholder only; no deployed service
+security:
+  - bearerAuth: []
+tags:
+  - name: Datasets
+  - name: Integrations
+  - name: Reports
+  - name: AI
+  - name: Jobs
+  - name: Publications
+  - name: Public
+paths:
+  /workspaces/{workspace_id}/datasets:
+    parameters:
+      - $ref: '#/components/parameters/WorkspaceId'
+    get:
+      tags: [Datasets]
+      operationId: listPlatformDatasets
+      x-required-scopes: [datasets:read]
+      summary: List accessible datasets in a workspace
+      parameters:
+        - $ref: '#/components/parameters/Limit'
+        - $ref: '#/components/parameters/Cursor'
+      responses:
+        '200':
+          description: A page of datasets, ordered by creation time then ID descending
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data, next_cursor]
+                properties:
+                  data:
+                    type: array
+                    items: {$ref: '#/components/schemas/Dataset'}
+                  next_cursor: {$ref: '#/components/schemas/NextCursor'}
+        default: {$ref: '#/components/responses/Problem'}
+    post:
+      tags: [Datasets]
+      operationId: createPlatformDataset
+      x-required-scopes: [datasets:write]
+      summary: Create an empty, typed dataset
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [name, columns]
+              properties:
+                name: {$ref: '#/components/schemas/Name'}
+                columns: {$ref: '#/components/schemas/ColumnDefinitions'}
+      responses:
+        '201':
+          description: Created with an initial empty immutable version
+          headers:
+            ETag: {$ref: '#/components/headers/ETag'}
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Dataset'}
+        default: {$ref: '#/components/responses/Problem'}
+  /workspaces/{workspace_id}/datasets/{dataset_id}:
+    parameters:
+      - $ref: '#/components/parameters/WorkspaceId'
+      - $ref: '#/components/parameters/DatasetId'
+    get:
+      tags: [Datasets]
+      operationId: getPlatformDataset
+      x-required-scopes: [datasets:read]
+      summary: Read schema and latest committed version metadata
+      responses:
+        '200':
+          description: Dataset metadata; data is read through /records
+          headers:
+            ETag: {$ref: '#/components/headers/ETag'}
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Dataset'}
+        default: {$ref: '#/components/responses/Problem'}
+  /workspaces/{workspace_id}/datasets/{dataset_id}/records:
+    parameters:
+      - $ref: '#/components/parameters/WorkspaceId'
+      - $ref: '#/components/parameters/DatasetId'
+    get:
+      tags: [Datasets]
+      operationId: readPlatformRecords
+      x-required-scopes: [datasets:read]
+      summary: Read a page from an immutable dataset version
+      description: |
+        Initial request requires version_id. Obtain the latest version ID from dataset
+        metadata first. Cursor is bound to version, workspace and dataset. Old versions
+        remain readable only within the approved retention policy.
+      parameters:
+        - name: version_id
+          in: query
+          required: true
+          schema: {$ref: '#/components/schemas/Id'}
+        - $ref: '#/components/parameters/Limit'
+        - $ref: '#/components/parameters/Cursor'
+      responses:
+        '200':
+          description: Typed values; null is preserved
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/TypedRows'
+                  - type: object
+                    required: [version_id, next_cursor]
+                    properties:
+                      version_id: {$ref: '#/components/schemas/Id'}
+                      next_cursor: {$ref: '#/components/schemas/NextCursor'}
+        default: {$ref: '#/components/responses/Problem'}
+    put:
+      tags: [Datasets]
+      operationId: replacePlatformRecords
+      x-required-scopes: [datasets:write]
+      summary: Atomically replace all rows and create a new dataset version
+      description: Schema and column order must match. Existing pinned versions and reports remain unchanged.
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+        - $ref: '#/components/parameters/IfMatch'
+      requestBody:
+        $ref: '#/components/requestBodies/InlineRows'
+      responses:
+        '200': {$ref: '#/components/responses/DatasetUpdated'}
+        default: {$ref: '#/components/responses/Problem'}
+    post:
+      tags: [Datasets]
+      operationId: appendPlatformRecords
+      x-required-scopes: [datasets:write]
+      summary: Atomically append rows and create a new dataset version
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+        - $ref: '#/components/parameters/IfMatch'
+      requestBody:
+        $ref: '#/components/requestBodies/InlineRows'
+      responses:
+        '200': {$ref: '#/components/responses/DatasetUpdated'}
+        default: {$ref: '#/components/responses/Problem'}
+  /workspaces/{workspace_id}/uploads:
+    parameters:
+      - $ref: '#/components/parameters/WorkspaceId'
+    post:
+      tags: [Datasets]
+      operationId: createUpload
+      x-required-scopes: [datasets:write]
+      summary: Stage a CSV or Excel file for ingestion
+      description: |
+        Proposed file cap 100 MiB, plus at most 1 MiB multipart overhead.
+        No public file URLs. Staged bytes expire after 24 hours; accepted imports
+        pin them until job completion. This stages bytes, not a parsed dataset.
+        No arbitrary remote-URL fetching or macro/formula execution.
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [file]
+              properties:
+                file: {type: string, format: binary}
+      responses:
+        '201':
+          description: Private staged upload
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [id, filename, size_bytes, expires_at]
+                properties:
+                  id: {$ref: '#/components/schemas/Id'}
+                  filename: {type: string}
+                  size_bytes: {type: integer, minimum: 0}
+                  expires_at: {type: string, format: date-time}
+        default: {$ref: '#/components/responses/Problem'}
+  /workspaces/{workspace_id}/datasets/{dataset_id}/imports:
+    parameters:
+      - $ref: '#/components/parameters/WorkspaceId'
+      - $ref: '#/components/parameters/DatasetId'
+    post:
+      tags: [Datasets]
+      operationId: importDataset
+      x-required-scopes: [datasets:write]
+      summary: Import staged file or SQL results as a new version
+      description: |
+        Returns a job. Mode and target schema are explicit, not inferred silently.
+        Connection source also requires integrations:run and access to that connection.
+        If-Match is checked at acceptance and again before commit; a competing write
+        fails the job with version_conflict instead of overwriting newer data.
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+        - $ref: '#/components/parameters/IfMatch'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [mode, source]
+              properties:
+                mode: {type: string, enum: [replace, append]}
+                source:
+                  oneOf:
+                    - $ref: '#/components/schemas/FileImportSource'
+                    - $ref: '#/components/schemas/SqlImportSource'
+      responses:
+        '202': {$ref: '#/components/responses/JobAccepted'}
+        default: {$ref: '#/components/responses/Problem'}
+  /workspaces/{workspace_id}/datasets/{dataset_id}/preparations:
+    parameters:
+      - $ref: '#/components/parameters/WorkspaceId'
+      - $ref: '#/components/parameters/DatasetId'
+    post:
+      tags: [Datasets]
+      operationId: createPreparation
+      x-required-scopes: [datasets:read, datasets:write]
+      summary: Create a separate cleaned dataset from a pinned source version
+      description: |
+        Ordered allowlisted operations, not arbitrary Python or SQL.
+        Returns a job whose result references the new dataset and version.
+        ML splitting, fitted preprocessors and framework tensors are deliberately
+        deferred from this first platform contract; see guide.
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [name, source_version_id, steps]
+              properties:
+                name: {$ref: '#/components/schemas/Name'}
+                source_version_id: {$ref: '#/components/schemas/Id'}
+                steps:
+                  type: array
+                  minItems: 1
+                  maxItems: 20
+                  items:
+                    oneOf:
+                      - type: object
+                        additionalProperties: false
+                        required: [operation, columns]
+                        properties:
+                          operation: {type: string, enum: [trim]}
+                          columns: {$ref: '#/components/schemas/ColumnNames'}
+                      - type: object
+                        additionalProperties: false
+                        required: [operation, columns, value]
+                        properties:
+                          operation: {type: string, enum: [fill_null]}
+                          columns: {$ref: '#/components/schemas/ColumnNames'}
+                          value:
+                            description: Non-null replacement compatible with every selected column
+                            anyOf:
+                              - {type: string}
+                              - {type: number}
+                              - {type: boolean}
+                      - type: object
+                        additionalProperties: false
+                        required: [operation]
+                        properties:
+                          operation: {type: string, enum: [deduplicate]}
+      responses:
+        '202': {$ref: '#/components/responses/JobAccepted'}
+        default: {$ref: '#/components/responses/Problem'}
+  /workspaces/{workspace_id}/integration-providers:
+    parameters:
+      - $ref: '#/components/parameters/WorkspaceId'
+    get:
+      tags: [Integrations]
+      operationId: listIntegrationProviders
+      x-required-scopes: [integrations:read]
+      summary: Discover enabled provider contracts
+      description: |
+        No provider is promised until enabled. Intended families include SQL,
+        object storage and AI. Schemas describe non-secret config and allowlisted
+        run inputs. Schema documents use JSON Schema Draft 7; never executable code.
+      responses:
+        '200':
+          description: Enabled provider schemas and capabilities
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    type: array
+                    items:
+                      type: object
+                      required: [id, config_schema, actions]
+                      properties:
+                        id: {$ref: '#/components/schemas/Id'}
+                        config_schema: {type: object, additionalProperties: true}
+                        actions:
+                          type: array
+                          items:
+                            type: object
+                            required: [name, input_schema, required_scopes]
+                            properties:
+                              name: {type: string}
+                              input_schema: {type: object, additionalProperties: true}
+                              required_scopes:
+                                type: array
+                                items: {type: string}
+        default: {$ref: '#/components/responses/Problem'}
+  /workspaces/{workspace_id}/connections:
+    parameters:
+      - $ref: '#/components/parameters/WorkspaceId'
+    get:
+      tags: [Integrations]
+      operationId: listConnections
+      x-required-scopes: [integrations:read]
+      summary: List accessible connections without credentials
+      parameters:
+        - $ref: '#/components/parameters/Limit'
+        - $ref: '#/components/parameters/Cursor'
+      responses:
+        '200':
+          description: Connection page
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data, next_cursor]
+                properties:
+                  data:
+                    type: array
+                    items: {$ref: '#/components/schemas/Connection'}
+                  next_cursor: {$ref: '#/components/schemas/NextCursor'}
+        default: {$ref: '#/components/responses/Problem'}
+    post:
+      tags: [Integrations]
+      operationId: createConnection
+      x-required-scopes: [integrations:write]
+      summary: Register a provider connection using a backend credential reference
+      description: |
+        Reject secrets inside config. credential_reference identifies an existing,
+        authorized secret-manager entry; this API cannot provision or read secrets.
+        Creating a connection does not automatically invoke the provider.
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [name, provider_id, config, credential_reference]
+              properties:
+                name: {$ref: '#/components/schemas/Name'}
+                provider_id: {$ref: '#/components/schemas/Id'}
+                config: {type: object, additionalProperties: true}
+                credential_reference: {type: string, minLength: 1}
+      responses:
+        '201':
+          description: Connection registered; credentials are never echoed
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Connection'}
+        default: {$ref: '#/components/responses/Problem'}
+  /workspaces/{workspace_id}/connections/{connection_id}:
+    parameters:
+      - $ref: '#/components/parameters/WorkspaceId'
+      - name: connection_id
+        in: path
+        required: true
+        schema: {$ref: '#/components/schemas/Id'}
+    get:
+      tags: [Integrations]
+      operationId: getConnection
+      x-required-scopes: [integrations:read]
+      summary: Read safe connection metadata
+      responses:
+        '200':
+          description: Credential material and its reference are omitted
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Connection'}
+        default: {$ref: '#/components/responses/Problem'}
+    delete:
+      tags: [Integrations]
+      operationId: deleteConnection
+      x-required-scopes: [integrations:write]
+      summary: Remove a connection, not its external data or secret-manager entry
+      description: |
+        Return 409 while active jobs reference it. Repeated deletion returns 404.
+        Revoking provider credentials is a separate administrative action.
+      responses:
+        '204': {description: Connection removed}
+        default: {$ref: '#/components/responses/Problem'}
+  /workspaces/{workspace_id}/connections/{connection_id}/runs:
+    parameters:
+      - $ref: '#/components/parameters/WorkspaceId'
+      - name: connection_id
+        in: path
+        required: true
+        schema: {$ref: '#/components/schemas/Id'}
+    post:
+      tags: [Integrations]
+      operationId: runIntegration
+      x-required-scopes: [integrations:run]
+      summary: Start an allowlisted provider action
+      description: |
+        Validate action and parameters against the enabled provider contract.
+        Enforce additional action scopes and ACLs for every referenced dataset.
+        Provider writes require explicit policy authorization. No arbitrary scripts,
+        URLs or unmanaged credentials. An accepted run can still fail asynchronously.
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [action, parameters]
+              properties:
+                action: {type: string, minLength: 1}
+                parameters: {type: object, additionalProperties: true}
+      responses:
+        '202': {$ref: '#/components/responses/JobAccepted'}
+        default: {$ref: '#/components/responses/Problem'}
+  /workspaces/{workspace_id}/reports:
+    parameters:
+      - $ref: '#/components/parameters/WorkspaceId'
+    get:
+      tags: [Reports]
+      operationId: listPlatformReports
+      x-required-scopes: [reports:read]
+      summary: List accessible report definitions
+      parameters:
+        - $ref: '#/components/parameters/Limit'
+        - $ref: '#/components/parameters/Cursor'
+      responses:
+        '200':
+          description: Report page
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data, next_cursor]
+                properties:
+                  data:
+                    type: array
+                    items: {$ref: '#/components/schemas/Report'}
+                  next_cursor: {$ref: '#/components/schemas/NextCursor'}
+        default: {$ref: '#/components/responses/Problem'}
+    post:
+      tags: [Reports]
+      operationId: createPlatformReport
+      x-required-scopes: [reports:write, datasets:read]
+      summary: Create a private report definition, not a duplicate source dataset
+      description: |
+        References one immutable dataset version. Tables, charts and metrics are
+        rendered by the web app. This first design does not support joins or live SQL.
+        Create from Python with the same definition used by the visual builder.
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/ReportDefinition'}
+      responses:
+        '201': {$ref: '#/components/responses/ReportSaved'}
+        default: {$ref: '#/components/responses/Problem'}
+  /workspaces/{workspace_id}/reports/{report_id}:
+    parameters:
+      - $ref: '#/components/parameters/WorkspaceId'
+      - $ref: '#/components/parameters/ReportId'
+    get:
+      tags: [Reports]
+      operationId: getPlatformReport
+      x-required-scopes: [reports:read]
+      summary: Read the current private report definition
+      responses:
+        '200': {$ref: '#/components/responses/ReportSaved'}
+        default: {$ref: '#/components/responses/Problem'}
+    put:
+      tags: [Reports]
+      operationId: replaceReportDefinition
+      x-required-scopes: [reports:write, datasets:read]
+      summary: Save a new report revision, optionally referencing a newer source version
+      parameters:
+        - $ref: '#/components/parameters/IfMatch'
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/ReportDefinition'}
+      responses:
+        '200': {$ref: '#/components/responses/ReportSaved'}
+        default: {$ref: '#/components/responses/Problem'}
+  /workspaces/{workspace_id}/reports/{report_id}/publications:
+    parameters:
+      - $ref: '#/components/parameters/WorkspaceId'
+      - $ref: '#/components/parameters/ReportId'
+    post:
+      tags: [Publications]
+      operationId: publishReport
+      x-required-scopes: [reports:publish, datasets:read]
+      summary: Materialize and publish an explicitly approved report revision
+      description: |
+        Returns a job. Only on success does its result reference a new publication.
+        Materialize only selected fields and authorized aggregations, enforcing row
+        policies. Failure must not create a partially public report. If-Match pins
+        the revision at acceptance; later draft edits do not affect that revision.
+        Raw dataset access or arbitrary public SQL is never granted.
+      parameters:
+        - $ref: '#/components/parameters/IfMatch'
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        $ref: '#/components/requestBodies/Publication'
+      responses:
+        '202': {$ref: '#/components/responses/JobAccepted'}
+        default: {$ref: '#/components/responses/Problem'}
+  /workspaces/{workspace_id}/reports/{report_id}/preview:
+    parameters:
+      - $ref: '#/components/parameters/WorkspaceId'
+      - $ref: '#/components/parameters/ReportId'
+    get:
+      tags: [Reports]
+      operationId: previewReport
+      x-required-scopes: [reports:read, datasets:read]
+      summary: Evaluate the current report revision without publishing it
+      description: |
+        Private bounded evaluation of the pinned dataset version, with the same
+        filtering and aggregation rules as publication. Return 422 query_limit_exceeded
+        if the synchronous execution or output budget is exceeded, never truncated
+        data. This first design does not define large asynchronous private previews.
+      responses:
+        '200':
+          description: Safe rendering metadata and evaluated values, visible only to the authorized caller
+          headers:
+            Cache-Control: {$ref: '#/components/headers/NoStore'}
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ReportView'}
+        default: {$ref: '#/components/responses/Problem'}
+  /workspaces/{workspace_id}/publications:
+    parameters:
+      - $ref: '#/components/parameters/WorkspaceId'
+    get:
+      tags: [Publications]
+      operationId: listPublications
+      x-required-scopes: [publications:read]
+      summary: List authorized active, expired and revoked publications
+      parameters:
+        - $ref: '#/components/parameters/Limit'
+        - $ref: '#/components/parameters/Cursor'
+      responses:
+        '200':
+          description: Publications visible to the caller
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data, next_cursor]
+                properties:
+                  data:
+                    type: array
+                    items: {$ref: '#/components/schemas/Publication'}
+                  next_cursor: {$ref: '#/components/schemas/NextCursor'}
+        default: {$ref: '#/components/responses/Problem'}
+  /workspaces/{workspace_id}/publications/{publication_id}:
+    parameters:
+      - $ref: '#/components/parameters/WorkspaceId'
+      - name: publication_id
+        in: path
+        required: true
+        schema: {$ref: '#/components/schemas/Id'}
+    get:
+      tags: [Publications]
+      operationId: getPublication
+      x-required-scopes: [publications:read]
+      summary: Retrieve publication metadata and browser/API capability URLs
+      responses:
+        '200':
+          description: Caller must have access to the underlying report
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Publication'}
+        default: {$ref: '#/components/responses/Problem'}
+    delete:
+      tags: [Publications]
+      operationId: revokePublication
+      x-required-scopes: [publications:revoke]
+      summary: Revoke a public URL immediately without deleting its source
+      description: |
+        Repeated revocation of a known authorized publication returns 204.
+        Does not retract copies already downloaded or delete collected submissions.
+      responses:
+        '204': {description: Publication revoked}
+        default: {$ref: '#/components/responses/Problem'}
+  /workspaces/{workspace_id}/ai/generations:
+    parameters:
+      - $ref: '#/components/parameters/WorkspaceId'
+    post:
+      tags: [AI]
+      operationId: generateDraft
+      x-required-scopes: [ai:generate, integrations:run]
+      summary: Generate a validated report draft from a prompt
+      description: |
+        Requires reports:write + datasets:read and schema-read access to context
+        data. Requires the ordinary creation permissions for the output.
+        Job output is an ordinary private draft, using the manual creation schema.
+        Never publishes, trains a model or executes generated code/SQL.
+        Validate output before persistence; invalid output fails explicitly.
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [output_type, prompt, provider_connection_id, dataset_id, version_id]
+              properties:
+                output_type: {type: string, enum: [report]}
+                prompt: {type: string, minLength: 1, maxLength: 10000}
+                provider_connection_id: {$ref: '#/components/schemas/Id'}
+                dataset_id: {$ref: '#/components/schemas/Id'}
+                version_id: {$ref: '#/components/schemas/Id'}
+                data_access: {type: string, enum: [schema_only, sample], default: schema_only}
+                sample_rows: {type: integer, minimum: 1, maximum: 100, default: 20}
+                allow_external_processing: {type: boolean, default: false}
+      responses:
+        '202': {$ref: '#/components/responses/JobAccepted'}
+        default: {$ref: '#/components/responses/Problem'}
+  /workspaces/{workspace_id}/jobs/{job_id}:
+    parameters:
+      - $ref: '#/components/parameters/WorkspaceId'
+      - $ref: '#/components/parameters/JobId'
+    get:
+      tags: [Jobs]
+      operationId: getJob
+      x-required-scopes: [jobs:read]
+      summary: Poll a job for progress, results or structured failure
+      description: |
+        Job ownership and resource ACLs are required in addition to the scope.
+        HTTP 200 can contain status failed; clients must inspect status and error.
+        Reauthorize before external calls and commits. Never expose raw provider secrets.
+      responses:
+        '200':
+          description: Job state; terminal states are immutable
+          headers:
+            Retry-After:
+              schema: {type: integer, minimum: 1}
+              description: Suggested polling delay in seconds for nonterminal jobs
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Job'}
+        default: {$ref: '#/components/responses/Problem'}
+  /workspaces/{workspace_id}/jobs/{job_id}/cancellation:
+    parameters:
+      - $ref: '#/components/parameters/WorkspaceId'
+      - $ref: '#/components/parameters/JobId'
+    post:
+      tags: [Jobs]
+      operationId: cancelJob
+      x-required-scopes: [jobs:cancel]
+      summary: Request best-effort cancellation
+      description: |
+        Idempotent action. Repeating while pending returns the same job.
+        Already cancelled returns 200. Already succeeded/failed returns 409.
+        Cancellation cannot undo committed writes or completed external side effects.
+      responses:
+        '202': {$ref: '#/components/responses/JobAccepted'}
+        '200':
+          description: Already cancelled
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Job'}
+        default: {$ref: '#/components/responses/Problem'}
+  /public/reports/{token}:
+    parameters:
+      - $ref: '#/components/parameters/PublicToken'
+    get:
+      tags: [Public]
+      operationId: getPublicReportView
+      security: []
+      summary: Read only the approved materialized report view
+      description: |
+        No raw source dataset access, hidden fields, prompts, SQL or connection details.
+        The published view is immutable; refresh by making a new publication.
+        Initial proposed cap is 1,000 output rows per widget; exceeding it fails
+        publication rather than truncating silently. Invalid/expired/revoked token -> 404.
+      responses:
+        '200':
+          description: Approved report data and safe rendering metadata
+          headers:
+            Cache-Control: {$ref: '#/components/headers/NoStore'}
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ReportView'}
+        default: {$ref: '#/components/responses/Problem'}
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      description: |
+        Proposed scoped, expiring platform token over HTTPS. Token issuance and
+        identity-provider integration are not defined here. Every x-required-scopes
+        entry is required in addition to workspace membership and resource ACLs.
+        The extension documents authorization; it is not automatically enforced
+        by OpenAPI clients. Never place tokens in query strings.
+  parameters:
+    WorkspaceId:
+      name: workspace_id
+      in: path
+      required: true
+      schema: {$ref: '#/components/schemas/Id'}
+    DatasetId:
+      name: dataset_id
+      in: path
+      required: true
+      schema: {$ref: '#/components/schemas/Id'}
+    ReportId:
+      name: report_id
+      in: path
+      required: true
+      schema: {$ref: '#/components/schemas/Id'}
+    JobId:
+      name: job_id
+      in: path
+      required: true
+      schema: {$ref: '#/components/schemas/Id'}
+    PublicToken:
+      name: token
+      in: path
+      required: true
+      description: High-entropy expiring capability; redact from logs
+      schema: {type: string, minLength: 1}
+    Limit:
+      name: limit
+      in: query
+      schema: {type: integer, minimum: 1, maximum: 1000, default: 100}
+    Cursor:
+      name: cursor
+      in: query
+      description: Opaque cursor bound to resource, filters and caller authorization; never a row offset
+      schema: {type: string}
+    IdempotencyKey:
+      name: Idempotency-Key
+      in: header
+      required: true
+      description: |
+        Client-generated opaque key, scoped to principal (or publication token),
+        HTTP method, path and workspace. Retain for at least 24 hours. Reuse with
+        the same payload and preconditions replays the original status/body, not
+        a second mutation. Different payload or preconditions -> 409. An in-progress
+        duplicate -> 409 idempotency_in_progress with Retry-After.
+      schema: {type: string, minLength: 1, maxLength: 128}
+    IfMatch:
+      name: If-Match
+      in: header
+      required: true
+      description: |
+        Strong quoted ETag from the resource GET or previous mutation response.
+        Missing -> 428; stale -> 412. Wildcard * not accepted. For records/imports,
+        use dataset ETag. For report publication, use the report ETag.
+      schema: {type: string, example: '"revision-3"'}
+  headers:
+    ETag:
+      description: Strong quoted revision identifier for optimistic concurrency
+      schema: {type: string, example: '"revision-3"'}
+    NoStore:
+      description: Capability-bearing responses must not be stored in shared caches
+      schema: {type: string, enum: [no-store]}
+  requestBodies:
+    InlineRows:
+      required: true
+      description: Proposed limit 1,000 rows and 8 MiB request body. Larger writes use imports.
+      content:
+        application/json:
+          schema:
+            type: object
+            additionalProperties: false
+            required: [columns, rows]
+            properties:
+              columns: {$ref: '#/components/schemas/ColumnNames'}
+              rows:
+                type: array
+                maxItems: 1000
+                items:
+                  type: array
+                  items: {$ref: '#/components/schemas/Scalar'}
+          example: {columns: [region, amount], rows: [[West, 120.5]]}
+    Publication:
+      required: true
+      content:
+        application/json:
+          schema:
+            type: object
+            additionalProperties: false
+            required: [expires_at]
+            properties:
+              expires_at:
+                type: string
+                format: date-time
+                description: Must be in the future and within the workspace's allowed maximum lifetime
+  responses:
+    DatasetUpdated:
+      description: New immutable version committed atomically
+      headers:
+        ETag: {$ref: '#/components/headers/ETag'}
+      content:
+        application/json:
+          schema: {$ref: '#/components/schemas/Dataset'}
+    ReportSaved:
+      description: Private current report revision
+      headers:
+        ETag: {$ref: '#/components/headers/ETag'}
+      content:
+        application/json:
+          schema: {$ref: '#/components/schemas/Report'}
+    JobAccepted:
+      description: |
+        Accepted, not completed. Poll Location and check terminal status.
+        Idempotent replay returns the original job even if it has since finished.
+      headers:
+        Location:
+          description: API URL of the job resource
+          schema: {type: string, format: uri}
+        Retry-After:
+          description: Suggested delay in seconds before polling
+          schema: {type: integer, minimum: 1}
+      content:
+        application/json:
+          schema: {$ref: '#/components/schemas/Job'}
+    Problem:
+      description: |
+        application/problem+json for errors. 400 malformed input/cursor;
+        401 missing/expired authentication; 403 insufficient scope/policy;
+        404 missing or inaccessible resource (also all invalid public capabilities);
+        409 lifecycle/schema/idempotency conflict; 410 expired staged upload or
+        retained dataset version; 412 stale ETag; 413 request too large;
+        415 unsupported content type; 422 semantic/schema/provider validation;
+        428 missing If-Match; 429 rate/quota limit; 500 internal failure;
+        502 provider failure; 503 service unavailable.
+        Error details never contain credentials, raw provider output or private data.
+      headers:
+        X-Request-Id:
+          description: Opaque trace identifier also included in body
+          schema: {type: string}
+        Retry-After:
+          description: Seconds; required on 429 and retryable 503, optional otherwise
+          schema: {type: integer, minimum: 1}
+      content:
+        application/problem+json:
+          schema: {$ref: '#/components/schemas/Problem'}
+          example:
+            type: https://api.example.invalid/problems/validation-error
+            title: Validation failed
+            status: 422
+            code: validation_error
+            detail: A report widget references an unknown column.
+            request_id: req_example
+            errors:
+              - {pointer: /widgets/0/y, code: unknown_column, message: Select an existing numeric column.}
+  schemas:
+    Id:
+      type: string
+      minLength: 1
+      description: Opaque identifier; never parse a prefix or assume an integer
+    Name:
+      type: string
+      minLength: 1
+      maxLength: 200
+      description: Trimmed, nonblank human-readable name
+    NextCursor:
+      type: string
+      nullable: true
+      description: Null when no further page exists
+    Scalar:
+      description: |
+        Finite JSON number, boolean, string or null. int64 values outside JavaScript's
+        safe integer range and decimals use canonical strings according to the column
+        schema, avoiding precision loss. Date/datetime values use ISO 8601 strings.
+      anyOf:
+        - {type: string, nullable: true}
+        - {type: number}
+        - {type: boolean}
+    ColumnNames:
+      type: array
+      minItems: 1
+      maxItems: 200
+      uniqueItems: true
+      items: {type: string, minLength: 1, maxLength: 128}
+    ColumnDefinitions:
+      type: array
+      minItems: 1
+      maxItems: 200
+      description: |
+        Names are case-insensitively unique, nonblank and contain no control characters.
+        Nullability and scalar types are enforced on every write.
+      items:
+        type: object
+        additionalProperties: false
+        required: [name, type, nullable]
+        properties:
+          name: {type: string, minLength: 1, maxLength: 128}
+          type: {type: string, enum: [string, int64, float64, decimal, boolean, date, datetime]}
+          nullable: {type: boolean}
+          precision: {type: integer, minimum: 1, maximum: 38}
+          scale: {type: integer, minimum: 0, maximum: 38}
+          description: {type: string, maxLength: 1000}
+    Dataset:
+      type: object
+      required: [id, workspace_id, name, columns, latest_version_id, row_count, created_at]
+      properties:
+        id: {$ref: '#/components/schemas/Id'}
+        workspace_id: {$ref: '#/components/schemas/Id'}
+        name: {$ref: '#/components/schemas/Name'}
+        columns: {$ref: '#/components/schemas/ColumnDefinitions'}
+        latest_version_id: {$ref: '#/components/schemas/Id'}
+        row_count: {type: integer, minimum: 0}
+        created_at: {type: string, format: date-time}
+    TypedRows:
+      type: object
+      required: [columns, rows]
+      properties:
+        columns: {$ref: '#/components/schemas/ColumnDefinitions'}
+        rows:
+          type: array
+          maxItems: 1000
+          items:
+            type: array
+            items: {$ref: '#/components/schemas/Scalar'}
+    FileImportSource:
+      type: object
+      additionalProperties: false
+      required: [kind, upload_id, format]
+      oneOf:
+        - properties:
+            format: {type: string, enum: [csv]}
+          not:
+            required: [sheet]
+        - required: [sheet]
+          properties:
+            format: {type: string, enum: [xlsx, xls, xlsb, ods]}
+          not:
+            required: [delimiter]
+      properties:
+        kind: {type: string, enum: [file]}
+        upload_id: {$ref: '#/components/schemas/Id'}
+        format: {type: string, enum: [csv, xlsx, xls, xlsb, ods]}
+        sheet: {type: string, description: Required workbook sheet name; rejected for CSV}
+        delimiter: {type: string, minLength: 1, maxLength: 1, description: CSV only; defaults to a comma for CSV}
+      description: |
+        CSV is UTF-8 with optional BOM and a header. Workbooks require an explicit
+        sheet and header row. Reject formulas without usable cached values; never
+        evaluate them. Parser backend is an implementation detail. Invalid rows fail
+        the import atomically, not a best-effort partial import.
+    SqlImportSource:
+      type: object
+      additionalProperties: false
+      required: [kind, connection_id, query]
+      properties:
+        kind: {type: string, enum: [sql]}
+        connection_id: {$ref: '#/components/schemas/Id'}
+        query: {type: string, minLength: 1, maxLength: 10000}
+        parameters:
+          type: object
+          additionalProperties: {$ref: '#/components/schemas/Scalar'}
+      description: |
+        Single read-only query under the connector's documented dialect and named
+        parameter binding. No interpolation. Provider read-only credentials,
+        execution timeout and result limits required; exact connector support TBD.
+    Connection:
+      type: object
+      required: [id, workspace_id, name, provider_id, config]
+      properties:
+        id: {$ref: '#/components/schemas/Id'}
+        workspace_id: {$ref: '#/components/schemas/Id'}
+        name: {$ref: '#/components/schemas/Name'}
+        provider_id: {$ref: '#/components/schemas/Id'}
+        config: {type: object, additionalProperties: true, description: Non-secret allowlisted config only}
+    Filter:
+      type: object
+      additionalProperties: false
+      required: [column, operator, value]
+      properties:
+        column: {type: string}
+        operator: {type: string, enum: [eq, ne, gt, gte, lt, lte]}
+        value: {$ref: '#/components/schemas/Scalar'}
+      description: AND across filters; comparison types must match source schema; null accepts eq/ne only
+    Widget:
+      type: object
+      additionalProperties: false
+      required: [id, type, title]
+      oneOf:
+        - required: [columns]
+          properties:
+            type: {type: string, enum: [table]}
+          not:
+            anyOf:
+              - required: [x]
+              - required: [y]
+              - required: [aggregation]
+        - required: [x, y, aggregation]
+          properties:
+            type: {type: string, enum: [bar, line]}
+          not:
+            required: [columns]
+        - required: [y, aggregation]
+          properties:
+            type: {type: string, enum: [metric]}
+          not:
+            anyOf:
+              - required: [columns]
+              - required: [x]
+      description: |
+        Table requires columns only. Bar/line requires x, y and aggregation only.
+        Metric requires y and aggregation only. Reject irrelevant fields.
+        Aggregations are over y, grouped by x for bar/line; count counts non-null y.
+        sum/mean require numeric y. Widget order determines vertical layout in v1.
+      properties:
+        id: {$ref: '#/components/schemas/Id'}
+        type: {type: string, enum: [table, bar, line, metric]}
+        title: {$ref: '#/components/schemas/Name'}
+        columns: {$ref: '#/components/schemas/ColumnNames'}
+        x: {type: string}
+        y: {type: string}
+        aggregation: {type: string, enum: [sum, mean, count]}
+    ReportDefinition:
+      type: object
+      additionalProperties: false
+      required: [title, dataset_id, version_id, widgets]
+      properties:
+        title: {$ref: '#/components/schemas/Name'}
+        dataset_id: {$ref: '#/components/schemas/Id'}
+        version_id: {$ref: '#/components/schemas/Id'}
+        filters:
+          type: array
+          maxItems: 50
+          default: []
+          items: {$ref: '#/components/schemas/Filter'}
+        widgets:
+          type: array
+          minItems: 1
+          maxItems: 20
+          description: Widget IDs must be unique; all column references must exist
+          items: {$ref: '#/components/schemas/Widget'}
+    Report:
+      type: object
+      required: [id, workspace_id, revision, definition, created_at]
+      properties:
+        id: {$ref: '#/components/schemas/Id'}
+        workspace_id: {$ref: '#/components/schemas/Id'}
+        revision: {type: integer, minimum: 1}
+        definition: {$ref: '#/components/schemas/ReportDefinition'}
+        created_at: {type: string, format: date-time}
+    ReportView:
+      type: object
+      required: [title, widgets]
+      properties:
+        title: {$ref: '#/components/schemas/Name'}
+        widgets:
+          type: array
+          items:
+            type: object
+            required: [id, type, title, columns, rows]
+            properties:
+              id: {$ref: '#/components/schemas/Id'}
+              type: {type: string, enum: [table, bar, line, metric]}
+              title: {$ref: '#/components/schemas/Name'}
+              columns:
+                $ref: '#/components/schemas/ColumnDefinitions'
+              rows:
+                type: array
+                maxItems: 1000
+                items:
+                  type: array
+                  items: {$ref: '#/components/schemas/Scalar'}
+    Publication:
+      type: object
+      required: [id, resource_type, resource_id, revision, status, expires_at]
+      properties:
+        id: {$ref: '#/components/schemas/Id'}
+        resource_type: {type: string, enum: [report]}
+        resource_id: {$ref: '#/components/schemas/Id'}
+        revision: {type: integer, minimum: 1}
+        status: {type: string, enum: [active, expired, revoked]}
+        expires_at: {type: string, format: date-time}
+        web_url: {type: string, format: uri, description: Present only for active publications}
+        api_url: {type: string, format: uri, description: Present only for active publications; contains capability token}
+    ResourceReference:
+      type: object
+      required: [kind, id]
+      properties:
+        kind: {type: string, enum: [dataset, dataset_version, report, publication]}
+        id: {$ref: '#/components/schemas/Id'}
+    Job:
+      type: object
+      required: [id, workspace_id, kind, status, created_at, updated_at, result, error]
+      description: |
+        result is non-null only on succeeded; error is non-null only on failed.
+        Import result includes dataset + dataset_version; preparation includes new
+        dataset + version; AI includes a report; publish-report includes publication.
+        Integration result resources depend on its provider action contract.
+        No inferred success when a provider outcome is uncertain.
+      properties:
+        id: {$ref: '#/components/schemas/Id'}
+        workspace_id: {$ref: '#/components/schemas/Id'}
+        kind: {type: string, enum: [import, preparation, integration, ai_generation, report_publication]}
+        status: {type: string, enum: [queued, running, cancel_requested, succeeded, failed, cancelled]}
+        created_at: {type: string, format: date-time}
+        updated_at: {type: string, format: date-time}
+        result:
+          type: object
+          nullable: true
+          required: [resources, warnings]
+          properties:
+            resources:
+              type: array
+              items: {$ref: '#/components/schemas/ResourceReference'}
+            warnings:
+              type: array
+              items: {type: string}
+        error:
+          type: object
+          nullable: true
+          required: [code, message, retryable]
+          properties:
+            code: {type: string}
+            message: {type: string}
+            retryable: {type: boolean}
+        progress:
+          type: object
+          required: [completed, total]
+          properties:
+            completed: {type: integer, minimum: 0}
+            total: {type: integer, minimum: 0}
+    Problem:
+      type: object
+      required: [type, title, status, code, detail, request_id]
+      properties:
+        type: {type: string, format: uri}
+        title: {type: string}
+        status: {type: integer, minimum: 400, maximum: 599}
+        code: {type: string}
+        detail: {type: string}
+        request_id: {type: string}
+        errors:
+          type: array
+          items:
+            type: object
+            required: [pointer, code, message]
+            properties:
+              pointer: {type: string, description: JSON Pointer into the submitted body}
+              code: {type: string}
+              message: {type: string}

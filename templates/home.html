@@ -1,0 +1,231 @@
+{% extends "base.html" %}
+{% block content %}
+<div class="page-heading">
+  <div><p class="eyebrow">YOUR WORKSPACE</p><h1>Reports</h1>
+  <p>Upload CSV files, query data with SQL, and save snapshots.</p></div>
+  <a class="button" href="{{ url_for('automation_page') }}">
+    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M4 12h16M4 17h16"/><circle cx="8" cy="7" r="2"/><circle cx="16" cy="12" r="2"/><circle cx="10" cy="17" r="2"/></svg>
+    Manage automation
+  </a>
+</div>
+<section class="card" id="reports">
+  <h2>Reports</h2>
+  <form class="inline upload-form" method="post" action="{{ url_for('upload_dataset') }}" enctype="multipart/form-data">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <label class="upload-file">Upload a CSV <input type="file" name="file" accept=".csv,text/csv" required></label>
+    <label class="upload-database">Database
+      <select name="database_id">
+        <option value="sqlite">SQLite</option>
+        <option value="mysql">MySQL</option>
+      </select>
+    </label>
+    <button type="submit">Upload</button>
+  </form>
+  <p>Uploaded files use <code>SELECT * FROM data</code>. SQL snapshots do not change
+    until explicitly refreshed from their source.</p>
+  <h3>Add a report</h3>
+  <p>Paste a public report URL from this Cliosight server to keep your own private copy.
+    The copy includes all saved rows and remains available if the original link is revoked.</p>
+  <form method="post" action="{{ url_for('import_public_report') }}">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <div class="field-row">
+      <label>Report name <input name="name" maxlength="200" required></label>
+      <label>Public report URL
+        <input type="url" name="url" placeholder="{{ url_for('public_report', token='...', _external=True) }}" required>
+      </label>
+    </div>
+    <button type="submit">Save report copy</button>
+  </form>
+  <div class="table-wrap"><table class="reports-table">
+    <thead><tr><th>Name</th><th>Saved SQL</th><th>Status</th><th>Database</th><th>Actions</th></tr></thead>
+    <tbody>
+    {% for item in datasets %}
+      <tr><td>{{ item.name }}</td><td><code>SELECT * FROM data</code></td>
+        <td>{% if item.draft is not none %}Unsaved changes{% else %}Saved{% endif %}</td>
+        <td>{{ "MySQL" if item.storage_backend == "mysql" else "SQLite" }}</td>
+        <td class="actions">
+          <a href="{{ url_for('dataset', dataset_id=item.id) }}" target="_blank" rel="noopener noreferrer">View</a>
+          <a href="{{ url_for('dataset', dataset_id=item.id) }}#sharing" target="_blank" rel="noopener noreferrer">Share</a>
+          <a href="{{ url_for('download_dataset', dataset_id=item.id) }}">Download</a>
+          <form method="post" action="{{ url_for('delete_dataset', dataset_id=item.id) }}" data-confirm="Delete this report and its source data? Existing snapshots will be kept.">
+            <input type="hidden" name="csrf_token" value="{{ csrf_token }}"><button class="link danger">Delete</button>
+          </form>
+        </td>
+      </tr>
+    {% endfor %}
+    {% for item in reports %}
+      <tr><td>{{ item.name }}</td><td><code>{{ item.saved_sql or "Not saved" }}</code></td>
+        <td>Saved snapshot</td>
+        <td>{{ {"sqlite": "SQLite", "mysql": "MySQL"}.get(item.source_backend, "Unknown") }}</td>
+        <td class="actions">
+        <a href="{{ url_for('report', report_id=item.id) }}" target="_blank" rel="noopener noreferrer">View</a>
+        <a href="{{ url_for('report', report_id=item.id) }}#sharing" target="_blank" rel="noopener noreferrer">Share</a>
+        <a href="{{ url_for('download_report', report_id=item.id) }}">Download</a>
+        <form method="post" action="{{ url_for('delete_snapshot_report', report_id=item.id) }}" data-confirm="Delete this report?">
+          <input type="hidden" name="csrf_token" value="{{ csrf_token }}"><button class="link danger">Delete</button>
+        </form>
+      </td></tr>
+    {% endfor %}
+    {% if not datasets and not reports %}<tr><td colspan="5">No reports yet.</td></tr>{% endif %}
+    </tbody>
+  </table></div>
+</section>
+<section class="card" id="data-integrity">
+  <h2>Data integrity</h2>
+  <p>Run a partial, read-only check of the application database and your stored records.</p>
+  <form method="post" action="{{ url_for('run_integrity_check') }}">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <fieldset class="integrity-checks">
+      <legend>Checks to run</legend>
+      <div class="integrity-check-options">
+        <label><input type="checkbox" name="checks" value="sqlite_integrity" checked> SQLite structure</label>
+        <label><input type="checkbox" name="checks" value="foreign_keys" checked> SQLite foreign keys</label>
+        <label><input type="checkbox" name="checks" value="dataset_tables" checked> Dataset tables</label>
+        <label><input type="checkbox" name="checks" value="notebook_format" checked> Stored notebook format</label>
+        <label><input type="checkbox" name="checks" value="ownership" checked> Record ownership references</label>
+        <label><input type="checkbox" name="checks" value="mysql_datasets"> MySQL dataset readability and CSV format</label>
+        {% if config.get('A2A_REPORT_OWNER_ID') == session.get('user_id') %}
+        <label><input type="checkbox" name="checks" value="reporting_history"> A2A reporting history</label>
+        {% endif %}
+      </div>
+    </fieldset>
+    <button type="submit">Run integrity check</button>
+  </form>
+</section>
+<section class="card" id="database-export">
+  <h2>Database data export</h2>
+  <p>Download your saved dataset tables as CSV files in a ZIP. This is not a full database
+    backup: report snapshots, drafts, schema details, notebooks and workflows are not included.
+    CSV does not distinguish SQL NULL from an empty value.
+    MySQL datasets are read separately and may reflect different times. Each export is limited
+    to 1,000 datasets and 50 MiB. Exports are unencrypted; keep them private. CSV values may
+    be interpreted as formulas by spreadsheet software.</p>
+  <div class="action-row">
+    {% for backend, label in [('sqlite', 'SQLite'), ('mysql', 'MySQL')] %}
+      {% if backend in database_backends %}
+      <form method="post" action="{{ url_for('download_database_export', backend=backend) }}">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+        <button type="submit">Download {{ label }} data</button>
+      </form>
+      {% endif %}
+    {% endfor %}
+  </div>
+  {% if not database_backends %}<p>No saved datasets to export yet.</p>{% endif %}
+</section>
+<section class="card" id="notebooks">
+  <h2>Python notebooks</h2>
+  {% if lab %}
+  <p>Managed JupyterLab checks Python code at execution time on a best-effort basis; it is not a sandbox.
+    Only run trusted code. Local working-copy edits do not sync back.</p>
+  <p><a href="{{ url_for('sign_in_to_managed_lab') }}" target="_blank" rel="noopener noreferrer">Sign in to managed JupyterLab</a>
+    once per browser session. JupyterLab's password protects every notebook.</p>
+  <script src="{{ url_for('static', filename='notebook-password.js') }}" defer></script>
+  {% endif %}
+  {% macro password_field(name, label, edit='', readonly=false) %}
+    <div class="notebook-field">
+      <input type="password" name="{{ name }}" aria-label="{{ label }}" placeholder="{{ label }}"
+             autocomplete="{{ 'off' if name == 'password' else 'new-password' }}" maxlength="128"
+             {% if name != 'password' %}minlength="8"{% endif %}
+             {% if readonly %}readonly{% else %}required{% endif %}>
+      <button type="button" class="secondary reveal" aria-label="Show password" title="Show password">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2 12Q12 -4 22 12Q12 28 2 12Z"/><circle cx="12" cy="12" r="3"/></svg>
+      </button>
+      {% if edit %}
+      <button type="button" class="secondary edit-password" aria-label="{{ edit }}" title="{{ edit }}">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 21l1-5L17 3l4 4L8 20Z M14 6l4 4"/></svg>
+      </button>
+      {% endif %}
+    </div>
+  {% endmacro %}
+  {% if is_primary_admin and lab %}
+  <details class="jupyter-admin">
+    <summary>Change JupyterLab password</summary>
+    <p>This restarts JupyterLab and signs out its current browser sessions.</p>
+    <form method="post" action="{{ url_for('change_jupyter_password') }}">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+      {{ password_field('account_password', 'Cliosight account password') }}
+      {{ password_field('new_jupyter_password', 'New JupyterLab password') }}
+      {{ password_field('confirm_jupyter_password', 'Confirm JupyterLab password') }}
+      <button>Change and restart JupyterLab</button>
+    </form>
+  </details>
+  {% endif %}
+  <div class="table-wrap"><table>
+    <thead><tr><th>Name</th><th>Size</th><th>Actions</th></tr></thead>
+    <tbody>
+    {% for item in demos + notebooks %}
+      {% set key = item.id|string if item.id is defined else item.name %}
+      <tr><td class="table-cell">{{ item.name }}{% if item.id is not defined %} <small>(demo)</small>{% endif %}</td>
+        <td>{{ item.size_bytes|filesizeformat(true) }}</td>
+        <td class="actions">
+          <div class="notebook-row-actions">
+          {% if lab %}
+          <form class="inline notebook-open" method="post" action="{{ url_for('open_notebook', key=key) }}" target="_blank" rel="noopener noreferrer">
+            <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+            <button class="link">Open in JupyterLab ↗</button>
+          </form>
+          {% endif %}
+          {% if item.id is defined %}
+          <a href="{{ url_for('download_notebook', notebook_id=item.id) }}">Download</a>
+          <a href="{{ url_for('view_notebook_page', notebook_id=item.id) }}">Manage</a>
+          {% include "_delete_notebook.html" %}
+          {% else %}
+          <a href="{{ url_for('download_demo_notebook', key=key) }}">Download</a>
+          <form class="inline" method="post" action="{{ url_for('hide_demo_notebook', key=key) }}"
+                data-confirm="Remove {{ item.name }} from your list? The original file and other accounts will not be affected.">
+            <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+            <button class="link danger">Delete</button>
+          </form>
+          {% endif %}
+          </div>
+        </td>
+      </tr>
+    {% else %}<tr><td colspan="3">No Python notebooks yet.</td></tr>{% endfor %}
+    </tbody>
+  </table></div>
+  <div class="action-row" id="notebook-actions">
+    <span>Your notebooks ({{ notebook_count }}/{{ notebook_limit }}); demos excluded</span>
+    <button type="button" aria-controls="new-notebook" aria-expanded="false"
+            {% if notebook_count >= notebook_limit %}disabled{% endif %}>Add a Python notebook</button>
+    <button type="button" class="secondary" aria-controls="upload-notebook" aria-expanded="false"
+            {% if notebook_count >= notebook_limit %}disabled{% endif %}>Upload a notebook</button>
+  </div>
+  {% if notebook_count < notebook_limit %}
+  <script src="{{ url_for('static', filename='notebook-actions.js') }}" defer></script>
+  <form id="new-notebook" class="inline" method="post" action="{{ url_for('create_notebook') }}" hidden
+        {% if lab %}target="_blank" rel="noopener noreferrer"{% endif %}>
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <label>Notebook name <input name="name" placeholder="My notebook" maxlength="180" required></label>
+    <button type="submit">{{ 'Create and open in JupyterLab' if lab else 'Create notebook' }}</button>
+  </form>
+  <div id="upload-notebook" hidden>
+    <p>Python Jupyter v4 only. Up to {{ notebook_file_limit_kib }} KiB, 250 cells, 50 KiB per cell and 500 KiB of Python.
+      Outputs and extra metadata are removed. Attachments are not accepted.</p>
+    <form class="inline" method="post" action="{{ url_for('save_notebook') }}" enctype="multipart/form-data">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+      <label>Notebook file <input type="file" name="file" accept=".ipynb" required></label>
+      <button type="submit">Validate and save</button>
+    </form>
+  </div>
+  {% else %}<p>Limit reached. Replace or delete a notebook to free space.</p>{% endif %}
+</section>
+{% if links %}
+<section class="card">
+  <h2>Previously saved report links</h2>
+  <p>These links were saved before snapshot reports were available.</p>
+  <div class="table-wrap"><table>
+    <thead><tr><th>Name</th><th>Link</th><th>Actions</th></tr></thead>
+    <tbody>
+    {% for item in links %}
+      <tr><td>{{ item.name }}</td><td>{{ item.url }}</td><td class="actions">
+        <a href="{{ item.url }}" target="_blank" rel="noopener noreferrer">Open</a>
+        <form method="post" action="{{ url_for('delete_report', report_id=item.id) }}" data-confirm="Remove this link?">
+          <input type="hidden" name="csrf_token" value="{{ csrf_token }}"><button class="link danger">Delete</button>
+        </form>
+      </td></tr>
+    {% else %}<tr><td colspan="3">No report links yet.</td></tr>{% endfor %}
+    </tbody>
+  </table></div>
+</section>
+{% endif %}
+{% endblock %}

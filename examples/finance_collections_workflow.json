@@ -1,0 +1,107 @@
+{
+  "schema_version": 1,
+  "code": "finance_collections_demo",
+  "trigger_definition": {
+    "trigger_type": "manual",
+    "workflow_code": "finance_collections_demo",
+    "label": "Prepare receivables, estimate late-payment risk and update the collections worklist"
+  },
+  "job_definitions": [
+    {"code": "read_history", "job_definition": {"operation": "read_dataset", "parameters": {}}},
+    {"code": "clean_history", "job_definition": {"operation": "clean", "parameters": {"trim": true, "deduplicate": true}}},
+    {"code": "select_features", "job_definition": {"operation": "select_columns", "parameters": {
+      "columns": ["invoice_amount", "prior_late_payments_12m", "account_age_months", "customer_segment", "payment_terms", "region", "late_payment"]
+    }}},
+    {"code": "prepare_training", "job_definition": {"operation": "prepare_ml_splits", "parameters": {
+      "target_column": "late_payment",
+      "numeric_columns": ["invoice_amount", "prior_late_payments_12m", "account_age_months"],
+      "categorical_columns": ["customer_segment", "payment_terms", "region"],
+      "train_percent": 70, "validation_percent": 15, "seed": 42,
+      "imputation": "median", "scaling": "standard", "balance": true
+    }}},
+    {"code": "fit_model", "job_definition": {"operation": "fit_prepared_classifier", "parameters": {
+      "target_column": "late_payment", "positive_class": "late", "seed": 42
+    }}},
+    {"code": "read_open", "job_definition": {"operation": "read_dataset", "parameters": {}}},
+    {"code": "clean_open", "job_definition": {"operation": "clean", "parameters": {"trim": true, "deduplicate": true}}},
+    {"code": "prepare_worklist", "job_definition": {"operation": "prepare_worklist", "parameters": {}}},
+    {"code": "score_open", "job_definition": {"operation": "score_classifier", "parameters": {}}},
+    {"code": "calculate_receivables", "job_definition": {"operation": "build_receivables", "parameters": {
+      "amount_column": "open_balance", "due_date_column": "due_date"
+    }}},
+    {"code": "summarize_forecast", "job_definition": {"operation": "local_summary", "parameters": {
+      "model": "nemotron-3-nano:4b",
+      "numeric_columns": ["invoice_count", "open_balance", "expected_cash_by_due_date", "average_late_payment_probability"],
+      "timeout_seconds": 120
+    }}},
+    {"code": "write_worklist_stage", "job_definition": {"operation": "write_dataset", "parameters": {}}},
+    {"code": "write_worklist_final", "job_definition": {"operation": "write_dataset", "parameters": {}}},
+    {"code": "write_cash_forecast", "job_definition": {"operation": "write_dataset", "parameters": {}}},
+    {"code": "save_ai_summary", "job_definition": {"operation": "save_report", "parameters": {"name": "Finance demo - collection insights"}}}
+  ],
+  "workflow_definition": {
+    "steps": [
+      {"code": "read_history", "job_code": "read_history", "depends_on": [], "inputs": {
+        "dataset_id": {"input": "history_dataset_id"}
+      }},
+      {"code": "clean_history", "job_code": "clean_history", "depends_on": ["read_history"], "inputs": {
+        "table": {"step": "read_history", "output": "table"}
+      }},
+      {"code": "select_features", "job_code": "select_features", "depends_on": ["clean_history"], "inputs": {
+        "table": {"step": "clean_history", "output": "table"}
+      }},
+      {"code": "prepare_training", "job_code": "prepare_training", "depends_on": ["select_features"], "inputs": {
+        "table": {"step": "select_features", "output": "table"}
+      }},
+      {"code": "fit_model", "job_code": "fit_model", "depends_on": ["prepare_training"], "inputs": {
+        "train": {"step": "prepare_training", "output": "train"},
+        "validation": {"step": "prepare_training", "output": "validation"},
+        "test": {"step": "prepare_training", "output": "test"},
+        "metadata": {"step": "prepare_training", "output": "metadata"}
+      }},
+      {"code": "read_open", "job_code": "read_open", "depends_on": ["fit_model"], "inputs": {
+        "dataset_id": {"input": "open_dataset_id"}
+      }},
+      {"code": "clean_open", "job_code": "clean_open", "depends_on": ["read_open"], "inputs": {
+        "table": {"step": "read_open", "output": "table"}
+      }},
+      {"code": "prepare_worklist", "job_code": "prepare_worklist", "depends_on": ["clean_open"], "inputs": {
+        "table": {"step": "clean_open", "output": "table"}
+      }},
+      {"code": "score_open", "job_code": "score_open", "depends_on": ["fit_model", "clean_open"], "inputs": {
+        "table": {"step": "clean_open", "output": "table"},
+        "model": {"step": "fit_model", "output": "model"},
+        "metadata": {"step": "prepare_training", "output": "metadata"}
+      }},
+      {"code": "calculate_receivables", "job_code": "calculate_receivables", "depends_on": ["score_open"], "inputs": {
+        "table": {"step": "score_open", "output": "table"},
+        "as_of_date": {"input": "as_of_date"}
+      }},
+      {"code": "summarize_forecast", "job_code": "summarize_forecast", "depends_on": ["calculate_receivables"], "inputs": {
+        "table": {"step": "calculate_receivables", "output": "forecast"}
+      }},
+      {"code": "write_worklist_stage", "job_code": "write_worklist_stage", "depends_on": ["prepare_worklist", "summarize_forecast"], "inputs": {
+        "table": {"step": "prepare_worklist", "output": "table"},
+        "dataset_id": {"input": "worklist_dataset_id"}
+      }},
+      {"code": "write_worklist_final", "job_code": "write_worklist_final", "depends_on": ["write_worklist_stage", "calculate_receivables"], "inputs": {
+        "table": {"step": "calculate_receivables", "output": "worklist"},
+        "dataset_id": {"input": "worklist_dataset_id"}
+      }},
+      {"code": "write_cash_forecast", "job_code": "write_cash_forecast", "depends_on": ["write_worklist_final", "summarize_forecast"], "inputs": {
+        "table": {"step": "calculate_receivables", "output": "forecast"},
+        "dataset_id": {"input": "forecast_dataset_id"}
+      }},
+      {"code": "save_ai_summary", "job_code": "save_ai_summary", "depends_on": ["write_cash_forecast", "summarize_forecast"], "inputs": {
+        "table": {"step": "summarize_forecast", "output": "table"}
+      }}
+    ],
+    "outputs": {
+      "model": {"step": "fit_model", "output": "model"},
+      "metrics": {"step": "fit_model", "output": "metrics"},
+      "worklist": {"step": "write_worklist_final", "output": "dataset"},
+      "forecast": {"step": "write_cash_forecast", "output": "dataset"},
+      "ai_report": {"step": "save_ai_summary", "output": "report"}
+    }
+  }
+}

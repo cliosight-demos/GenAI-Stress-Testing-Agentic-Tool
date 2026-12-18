@@ -1,0 +1,3 @@
+-r ../requirements-automation.txt
+-r ../requirements-jupyter.txt
+gunicorn>=23,<27

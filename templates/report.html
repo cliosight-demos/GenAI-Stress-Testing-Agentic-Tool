@@ -1,0 +1,48 @@
+{% extends "base.html" %}
+{% block title %}{{ item.name }} · Report{% endblock %}
+{% block content %}
+<a href="{{ url_for('home') }}">← Back to workspace</a>
+<div class="page-heading"><div><p class="eyebrow">SNAPSHOT REPORT</p><h1>{{ item.name }}</h1>
+<p>Source database: {{ {"sqlite": "SQLite", "mysql": "MySQL"}.get(item.source_backend, "Unknown") }}.
+  Saved query results; showing the first 100 rows. The SQL below is saved for this report only.</p></div>
+<a class="button secondary" href="{{ url_for('download_report', report_id=item.id) }}">Download CSV</a></div>
+<section class="card">
+  <h2>Read-only SQL</h2>
+  {% if not item.saved_sql %}
+  <p class="notice">No SQL was recorded for this report, so the box starts with a default query. Running SQL replaces this snapshot with the query's result from the source dataset.</p>
+  {% endif %}
+  <p>Running SQL re-executes it against this report's source dataset and replaces the snapshot. Numeric comparisons such as <code>unit_price &gt; 300</code> use numeric values, not alphabetical text order.</p>
+  {% include "_query.html" %}
+</section>
+<section class="card">
+  <h2>Report data</h2>
+  {% set table_headers = headers %}{% set table_rows = rows %}{% include "_table.html" %}
+</section>
+<section class="card" id="sharing">
+  <h2>Public sharing</h2>
+  <p>Anyone with the public link can view and download this report snapshot.</p>
+  <label>Private report link <input readonly value="{{ url_for('report', report_id=item.id, _external=True) }}"></label>
+  {% if item.share_token %}
+    {% set public_link = url_for('public_report', token=item.share_token, _external=True) %}
+    {% include "_copy_link.html" %}
+    {% if item.share_expires_at %}
+      <p>This link stops working on {{ item.share_expires_at[:10] }} (UTC). Select Update sharing to renew it.</p>
+    {% endif %}
+  {% endif %}
+  <form method="post" action="{{ url_for('share_report', report_id=item.id) }}">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <label class="checkbox"><input type="checkbox" name="allow_sql" {% if item.allow_public_sql %}checked{% endif %}> Allow public read-only SQL</label>
+    <div class="action-row">
+      <button>{% if item.share_token %}Update sharing{% else %}Create public link{% endif %}</button>
+      {% if item.share_token %}
+      <button class="secondary" type="submit" form="revoke-report-sharing">Revoke link</button>
+      {% endif %}
+    </div>
+  </form>
+  {% if item.share_token %}
+    <form id="revoke-report-sharing" method="post" action="{{ url_for('unshare_report', report_id=item.id) }}">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    </form>
+  {% endif %}
+</section>
+{% endblock %}

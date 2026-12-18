@@ -1,0 +1,27 @@
+{
+  "schema_version": 1,
+  "code": "account_integrity",
+  "trigger_definition": {
+    "trigger_type": "manual",
+    "workflow_code": "account_integrity"
+  },
+  "job_definitions": [
+    {
+      "code": "check",
+      "job_definition": {
+        "operation": "check_integrity",
+        "parameters": {
+          "checks": ["sqlite_integrity", "foreign_keys", "dataset_tables", "notebook_format", "ownership"]
+        }
+      }
+    }
+  ],
+  "workflow_definition": {
+    "steps": [
+      {"code": "check", "job_code": "check", "depends_on": [], "inputs": {}}
+    ],
+    "outputs": {
+      "result": {"step": "check", "output": "result"}
+    }
+  }
+}

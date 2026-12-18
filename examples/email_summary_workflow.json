@@ -1,0 +1,61 @@
+{
+  "schema_version": 1,
+  "code": "email_report_summary",
+  "trigger_definition": {
+    "trigger_type": "manual",
+    "workflow_code": "email_report_summary",
+    "label": "Summarize a report and email the result"
+  },
+  "job_definitions": [
+    {
+      "code": "read",
+      "job_definition": {"operation": "read_report", "parameters": {}}
+    },
+    {
+      "code": "summarize",
+      "job_definition": {
+        "operation": "summarize_table",
+        "parameters": {
+          "instructions": "Write a short manager-ready summary."
+        }
+      }
+    },
+    {
+      "code": "email",
+      "job_definition": {
+        "operation": "send_summary_email",
+        "parameters": {
+          "to": ["owner@localhost"],
+          "name": "Monthly report",
+          "mode": "table"
+        }
+      }
+    }
+  ],
+  "workflow_definition": {
+    "steps": [
+      {
+        "code": "read",
+        "job_code": "read",
+        "depends_on": [],
+        "inputs": {"report": {"input": "report"}}
+      },
+      {
+        "code": "summarize",
+        "job_code": "summarize",
+        "depends_on": ["read"],
+        "inputs": {"table": {"step": "read", "output": "table"}}
+      },
+      {
+        "code": "email",
+        "job_code": "email",
+        "depends_on": ["summarize"],
+        "inputs": {"table": {"step": "summarize", "output": "table"}}
+      }
+    ],
+    "outputs": {
+      "summary": {"step": "summarize", "output": "summary"},
+      "email": {"step": "email", "output": "email"}
+    }
+  }
+}

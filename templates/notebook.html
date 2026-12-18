@@ -1,0 +1,53 @@
+{% extends "base.html" %}
+{% block content %}
+<a href="{{ url_for('home', _anchor='notebooks') }}">Back to Python notebooks</a>
+<section class="card">
+  <p class="eyebrow">PRIVATE &middot; SOURCE ONLY</p>
+  <h1>{{ item.name }}</h1>
+  <p>{{ cells|length }} cells. Static verification checks Python syntax and an approved imports/APIs policy. It is not a safety assessment or execution isolation; review code before running it.</p>
+  <a href="{{ url_for('download_notebook', notebook_id=item.id) }}">Download notebook</a>
+  <form class="inline" method="post" action="{{ url_for('verify_notebook', notebook_id=item.id) }}">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <button type="submit">Verify Python code</button>
+  </form>
+  {% if verification %}
+  <section aria-live="polite">
+    <h2>{{ 'Static verification passed' if verification.valid else 'Static verification findings' }}</h2>
+    <p>Checked {{ verification.checked_cells }} code cells using the current Cliosight Python interpreter.
+      No code was executed. A passing result does not make execution safe or prevent running code in JupyterLab.</p>
+    {% if verification.syntax_errors %}
+    <h3>Python syntax and compile-time errors</h3>
+    <ul>
+      {% for error in verification.syntax_errors %}
+      <li>Cell {{ error.cell }}{% if error.line %}, line {{ error.line }}{% endif %}
+        {% if error.column %}, column {{ error.column }}{% endif %}: {{ error.message }}</li>
+      {% endfor %}
+    </ul>
+    {% endif %}
+    {% if verification.policy_violations %}
+    <h3>Static policy violations</h3>
+    <ul>
+      {% for violation in verification.policy_violations %}
+      <li>Cell {{ violation.cell }}{% if violation.line %}, line {{ violation.line }}{% endif %}
+        ({{ violation.rule }}): {{ violation.message }}</li>
+      {% endfor %}
+    </ul>
+    {% endif %}
+  </section>
+  {% endif %}
+  {% include "_delete_notebook.html" %}
+  <form class="inline" method="post" action="{{ url_for('save_notebook', notebook_id=item.id) }}"
+        enctype="multipart/form-data" data-confirm="Replace this notebook? The previous version will not be kept.">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <label>Replace with another notebook <input type="file" name="file" accept=".ipynb" required></label>
+    <button type="submit">Replace</button>
+  </form>
+  <p>Replacement removes outputs and extra metadata. Attachments are not accepted.</p>
+</section>
+{% for cell in cells %}
+<section class="card">
+  <h2>Cell {{ loop.index }} &middot; {{ 'Python' if cell.cell_type == 'code' else cell.cell_type|capitalize }}</h2>
+  <pre class="run-detail"><code>{{ cell.source }}</code></pre>
+</section>
+{% endfor %}
+{% endblock %}

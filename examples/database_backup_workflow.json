@@ -1,0 +1,26 @@
+{
+  "schema_version": 1,
+  "code": "account_database_backup",
+  "trigger_definition": {
+    "trigger_type": "manual",
+    "workflow_code": "account_database_backup"
+  },
+  "job_definitions": [
+    {
+      "code": "backup",
+      "job_definition": {
+        "operation": "backup_account_database",
+        "parameters": {}
+      }
+    }
+  ],
+  "workflow_definition": {
+    "steps": [
+      {"code": "backup", "job_code": "backup", "depends_on": [], "inputs": {}}
+    ],
+    "outputs": {
+      "backup": {"step": "backup", "output": "backup"},
+      "verification": {"step": "backup", "output": "verification"}
+    }
+  }
+}

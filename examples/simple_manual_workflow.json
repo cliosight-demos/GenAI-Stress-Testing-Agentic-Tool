@@ -1,0 +1,68 @@
+{
+  "schema_version": 1,
+  "code": "clean_report",
+  "trigger_definition": {
+    "trigger_type": "manual",
+    "workflow_code": "clean_report",
+    "label": "Clean a report and save a copy"
+  },
+  "job_definitions": [
+    {
+      "code": "read",
+      "job_definition": {
+        "operation": "read_report",
+        "parameters": {}
+      }
+    },
+    {
+      "code": "clean",
+      "job_definition": {
+        "operation": "clean",
+        "parameters": {
+          "trim": true,
+          "deduplicate": true
+        }
+      }
+    },
+    {
+      "code": "save",
+      "job_definition": {
+        "operation": "save_report",
+        "parameters": {
+          "name": "Clean report copy"
+        }
+      }
+    }
+  ],
+  "workflow_definition": {
+    "steps": [
+      {
+        "code": "read",
+        "job_code": "read",
+        "depends_on": [],
+        "inputs": {
+          "report": {"input": "report"}
+        }
+      },
+      {
+        "code": "clean",
+        "job_code": "clean",
+        "depends_on": ["read"],
+        "inputs": {
+          "table": {"step": "read", "output": "table"}
+        }
+      },
+      {
+        "code": "save",
+        "job_code": "save",
+        "depends_on": ["clean"],
+        "inputs": {
+          "table": {"step": "clean", "output": "table"}
+        }
+      }
+    ],
+    "outputs": {
+      "report": {"step": "save", "output": "report"}
+    }
+  }
+}

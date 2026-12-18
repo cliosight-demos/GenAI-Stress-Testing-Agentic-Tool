@@ -1,0 +1,27 @@
+{% extends "base.html" %}
+{% block content %}
+<section class="card">
+  <h1>Data integrity check</h1>
+  {% if result.issues %}
+  <h2>Issues found</h2>
+  <ul>{% for issue in result.issues %}<li>{{ issue }}</li>{% endfor %}</ul>
+  {% else %}
+  <h2>No issues found in the checks performed</h2>
+  {% endif %}
+  <h3>Checks performed</h3>
+  <ul>
+    {% if 'sqlite_integrity' in result.checks_performed %}<li>Application SQLite structure</li>{% endif %}
+    {% if 'foreign_keys' in result.checks_performed %}<li>Application SQLite foreign keys</li>{% endif %}
+    {% if 'dataset_tables' in result.checks_performed %}<li>Table existence for {{ result.datasets_checked }} owned dataset record(s)</li>{% endif %}
+    {% if 'notebook_format' in result.checks_performed %}<li>Format of {{ result.notebooks_checked }} stored notebook(s)</li>{% endif %}
+    {% if 'ownership' in result.checks_performed %}<li>Selected cross-account references</li>{% endif %}
+    {% if 'mysql_datasets' in result.checks_performed %}<li>Readability and CSV format of {{ result.mysql_datasets_checked }} owned MySQL dataset(s)</li>{% endif %}
+    {% if 'reporting_history' in result.checks_performed %}<li>Format and SQLite integrity of A2A reporting history ({{ result.reporting_tasks_checked }} owned task(s))</li>{% endif %}
+  </ul>
+  <p>This partial check does not verify {% if 'mysql_datasets' not in result.checks_performed %}MySQL data{% if result.mysql_datasets_unchecked is not none %}
+    ({{ result.mysql_datasets_unchecked }} dataset(s)){% endif %},
+    {% endif %}Jupyter working copies, workflow-runner files{% if 'reporting_history' not in result.checks_performed %}, reporting history{% endif %},
+    backups, or notebook code safety. It does not repair or back up data.</p>
+  <a href="{{ url_for('home') }}">Back to workspace</a>
+</section>
+{% endblock %}

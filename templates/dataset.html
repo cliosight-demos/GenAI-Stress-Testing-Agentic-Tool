@@ -1,0 +1,124 @@
+{% extends "base.html" %}
+{% block title %}{{ item.name }} · Cliosight Demo{% endblock %}
+{% block content %}
+<a href="{{ url_for('home') }}">← Back to workspace</a>
+<div class="page-heading"><div><p class="eyebrow">REPORT</p><h1>{{ item.name }}</h1>
+<p>Database: {{ "MySQL" if item.storage_backend == "mysql" else "SQLite" }}. Preview of {% if item.draft is not none %}your working copy{% else %}the saved data{% endif %}; first 100 rows.</p></div>
+<a class="button secondary" href="{{ url_for('download_dataset', dataset_id=item.id) }}">Download saved CSV</a></div>
+{% if item.draft is not none %}
+<div class="notice">You have unsaved changes. Public visitors and downloads see the saved version.
+  <div class="action-row">
+    <form method="post" action="{{ url_for('save_dataset', dataset_id=item.id) }}">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token }}"><button>Save changes</button>
+    </form>
+    <form method="post" action="{{ url_for('discard_dataset', dataset_id=item.id) }}">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token }}"><button class="secondary">Discard changes</button>
+    </form>
+  </div>
+</div>
+{% endif %}
+<section class="card">
+  <h2>SQL editor</h2>
+  <p>Query the <code>data</code> table using {{ "MySQL" if item.storage_backend == "mysql" else "SQLite" }} syntax. SELECT, INSERT, UPDATE and DELETE are supported. Values are text; use <code>CAST</code> for numeric comparisons. Changes require an explicit save.</p>
+  {% include "_query.html" %}
+</section>
+<section class="card">
+  <h2>Data preview</h2>
+  {% set table_headers = headers %}{% set table_rows = rows %}{% include "_table.html" %}
+</section>
+<section class="card">
+  <h2>Prepare data</h2>
+  <p>Quality check on the {% if item.draft is not none %}working copy{% else %}saved data{% endif %}:
+    {{ quality.rows }} rows, {{ quality.duplicate_rows }} exact duplicate rows.
+    Blank or whitespace-only cells:
+    {% for column, count in quality.missing_by_column.items() %}{{ column }}: {{ count }}{% if not loop.last %}; {% endif %}{% endfor %}.
+  </p>
+  <p>Preparation uses saved data and creates a separate dataset in the same database. The source remains unchanged.</p>
+  <form method="post" action="{{ url_for('prepare_dataset', dataset_id=item.id) }}">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <label>New dataset name <input name="name" maxlength="200" required></label>
+    <label class="checkbox"><input type="checkbox" name="trim"> Trim whitespace from cells</label>
+    <label class="checkbox"><input type="checkbox" name="deduplicate"> Remove exact duplicate rows</label>
+    <label class="checkbox"><input type="checkbox" name="fill_enabled"> Fill blank cells with this value</label>
+    <label>Replacement value <input name="fill_missing"></label>
+    <label>Random rows to duplicate <input type="number" name="duplicate_rows" min="0" max="100000" value="0" required></label>
+    <label>Random seed <input type="number" name="seed" value="0" required></label>
+    <p>Row duplication is simple resampling, not new synthetic data. For ML, split first and resample training data only.</p>
+    <button type="submit">Create prepared dataset</button>
+  </form>
+</section>
+<section class="card">
+  <h2>Prepare data for machine learning</h2>
+  <p>Randomly split saved data, fit transformations on training rows only, and create three separate datasets.
+    This random split is not appropriate for time-series data or grouped records. Review duplicates before splitting.</p>
+  <form method="post" action="{{ url_for('ml_prepare_dataset', dataset_id=item.id) }}">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <label>Dataset name prefix <input name="name" maxlength="180" required></label>
+    <div class="inline">
+      <label>Training % <input type="number" name="train_percent" min="1" max="98" value="70" required></label>
+      <label>Validation % <input type="number" name="validation_percent" min="1" max="98" value="15" required></label>
+      <label>Random seed <input type="number" name="ml_seed" value="0" required></label>
+    </div>
+    <p>The remaining percentage is used for testing. Each partition must contain at least one row.</p>
+    <label>Numeric feature columns (select multiple)
+      <select name="numeric_columns" multiple size="5">
+        {% for column in headers %}<option value="{{ column }}">{{ column }}</option>{% endfor %}
+      </select>
+    </label>
+    <label>Missing numeric values
+      <select name="imputation">
+        <option value="none">Reject missing values</option>
+        <option value="mean">Fill with training mean</option>
+        <option value="median">Fill with training median</option>
+      </select>
+    </label>
+    <label>Numeric scaling
+      <select name="scaling">
+        <option value="none">None</option>
+        <option value="standard">Standardize (training mean and population deviation)</option>
+        <option value="minmax">Min-max scale using training range</option>
+      </select>
+    </label>
+    <label>Categorical feature columns (one-hot encode; select multiple)
+      <select name="categorical_columns" multiple size="5">
+        {% for column in headers %}<option value="{{ column }}">{{ column }}</option>{% endfor %}
+      </select>
+    </label>
+    <label>Target column (optional unless balancing)
+      <select name="target_column">
+        <option value="">None</option>
+        {% for column in headers %}<option value="{{ column }}">{{ column }}</option>{% endfor %}
+      </select>
+    </label>
+    <label class="checkbox"><input type="checkbox" name="balance"> Oversample training classes to equal size</label>
+    <p>Only training rows are resampled. One-hot encoding includes an unknown-category column; unseen values in validation or test use it.</p>
+    <button type="submit">Create ML datasets</button>
+  </form>
+</section>
+<section class="card" id="sharing">
+  <h2>Public sharing</h2>
+  <p>Anyone with the link can view and download the saved CSV. Enable SQL to let them run read-only queries.</p>
+  {% if item.share_token %}
+    {% set public_link = url_for('public_dataset', token=item.share_token, _external=True) %}
+    {% include "_copy_link.html" %}
+    {% if item.share_expires_at %}
+      <p>This link stops working on {{ item.share_expires_at[:10] }} (UTC). Select Update sharing to renew it.</p>
+    {% endif %}
+  {% endif %}
+  <form method="post" action="{{ url_for('share_dataset', dataset_id=item.id) }}">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <label class="checkbox"><input type="checkbox" name="allow_sql" {% if item.allow_public_sql %}checked{% endif %}> Allow public read-only SQL</label>
+    <div class="action-row">
+      <button>{% if item.share_token %}Update sharing{% else %}Create public link{% endif %}</button>
+      {% if item.share_token %}
+      <button class="secondary" type="submit" form="revoke-dataset-sharing">Revoke link</button>
+      {% endif %}
+    </div>
+  </form>
+  {% if item.share_token %}
+    <form id="revoke-dataset-sharing" method="post" action="{{ url_for('unshare_dataset', dataset_id=item.id) }}">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    </form>
+  {% endif %}
+</section>
+{% endblock %}

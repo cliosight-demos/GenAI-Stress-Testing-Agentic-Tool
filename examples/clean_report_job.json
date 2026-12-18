@@ -1,0 +1,9 @@
+{
+  "job_definition": {
+    "operation": "clean",
+    "parameters": {
+      "trim": true,
+      "deduplicate": true
+    }
+  }
+}

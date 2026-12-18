@@ -1,0 +1,9 @@
+<div class="table-wrap" tabindex="0" role="region" aria-label="Data table">
+<table>
+  <thead><tr>{% for header in table_headers %}<th><div class="table-cell">{{ header }}</div></th>{% endfor %}</tr></thead>
+  <tbody>
+  {% for row in table_rows %}<tr>{% for value in row %}<td><div class="table-cell">{{ value if value is not none else 'NULL' }}</div></td>{% endfor %}</tr>
+  {% else %}<tr><td colspan="{{ table_headers|length or 1 }}">No rows.</td></tr>{% endfor %}
+  </tbody>
+</table>
+</div>

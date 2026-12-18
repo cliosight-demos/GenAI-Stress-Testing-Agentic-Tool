@@ -1,0 +1,40 @@
+{
+  "schema_version": 1,
+  "code": "local_ai_ml_demo",
+  "trigger_definition": {
+    "trigger_type": "manual",
+    "workflow_code": "local_ai_ml_demo",
+    "label": "Read a report, explain its statistics and train a baseline classifier"
+  },
+  "job_definitions": [
+    {"code": "read", "job_definition": {"operation": "read_report", "parameters": {}, "max_attempts": 2}},
+    {"code": "clean", "job_definition": {"operation": "clean", "parameters": {"trim": true, "deduplicate": true}}},
+    {"code": "summarize", "job_definition": {"operation": "local_summary", "parameters": {
+      "model": "nemotron-3-nano:4b", "numeric_columns": ["quantity", "unit_price", "total"], "timeout_seconds": 120
+    }}},
+    {"code": "classify", "job_definition": {"operation": "train_classifier", "parameters": {
+      "target": "status", "numeric_columns": ["quantity", "unit_price"],
+      "categorical_columns": ["region", "category"], "test_fraction": 0.3, "seed": 42
+    }}},
+    {"code": "save_ai", "job_definition": {"operation": "save_report", "parameters": {"name": "Local AI summary"}}},
+    {"code": "save_metrics", "job_definition": {"operation": "save_report", "parameters": {"name": "Local ML metrics"}}},
+    {"code": "save_predictions", "job_definition": {"operation": "save_report", "parameters": {"name": "Local ML predictions"}}}
+  ],
+  "workflow_definition": {
+    "steps": [
+      {"code": "read", "job_code": "read", "depends_on": [], "inputs": {"report": {"input": "report"}}},
+      {"code": "clean", "job_code": "clean", "depends_on": ["read"], "inputs": {"table": {"step": "read", "output": "table"}}},
+      {"code": "summarize", "job_code": "summarize", "depends_on": ["clean"], "inputs": {"table": {"step": "clean", "output": "table"}}},
+      {"code": "classify", "job_code": "classify", "depends_on": ["clean"], "inputs": {"table": {"step": "clean", "output": "table"}}},
+      {"code": "save_ai", "job_code": "save_ai", "depends_on": ["summarize", "classify"], "inputs": {"table": {"step": "summarize", "output": "table"}}},
+      {"code": "save_metrics", "job_code": "save_metrics", "depends_on": ["classify"], "inputs": {"table": {"step": "classify", "output": "metrics"}}},
+      {"code": "save_predictions", "job_code": "save_predictions", "depends_on": ["classify"], "inputs": {"table": {"step": "classify", "output": "predictions"}}}
+    ],
+    "outputs": {
+      "ai_report": {"step": "save_ai", "output": "report"},
+      "metrics_report": {"step": "save_metrics", "output": "report"},
+      "predictions_report": {"step": "save_predictions", "output": "report"},
+      "model": {"step": "classify", "output": "model"}
+    }
+  }
+}

@@ -1,0 +1,25 @@
+<form method="post">
+  <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+  <label for="sql">SQL statement</label>
+  <textarea id="sql" name="sql" rows="5" maxlength="10000" required>{{ sql or 'SELECT * FROM data' }}</textarea>
+  {% if request.endpoint == 'dataset' %}
+    <label>Report name <input name="report_name" maxlength="200" value="{{ report_name or '' }}" placeholder="Name this report"></label>
+  {% endif %}
+  <div class="action-row">
+    <button type="submit">Run SQL</button>
+    {% if request.endpoint == 'dataset' %}
+    <button type="submit" formaction="{{ url_for('create_report', dataset_id=item.id) }}">Create report from SQL</button>
+    {% endif %}
+  </div>
+  {% if request.endpoint == 'dataset' %}
+    <p>Reports capture a snapshot of the saved data. Save or discard any working-copy changes first.</p>
+  {% endif %}
+</form>
+{% if error %}<p class="error" role="alert">{{ error }}</p>{% endif %}
+{% if result is not none %}
+  <h3>Result</h3>
+  {% if result[0] %}
+    {% set table_headers = result[0] %}{% set table_rows = result[1] %}{% include "_table.html" %}
+    {% if result[2] %}<p>Results limited to 500 rows.</p>{% endif %}
+  {% else %}<p>Statement executed.</p>{% endif %}
+{% endif %}

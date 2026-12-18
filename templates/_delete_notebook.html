@@ -1,0 +1,5 @@
+<form class="inline" method="post" action="{{ url_for('delete_notebook', notebook_id=item.id) }}"
+      data-confirm="Delete the stored notebook? Local JupyterLab copies will remain.">
+  <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+  <button class="link danger">Delete</button>
+</form>

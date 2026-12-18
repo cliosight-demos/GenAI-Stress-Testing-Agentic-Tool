@@ -1,0 +1,51 @@
+order_id,order_date,customer,region,product,category,quantity,unit_price,total,status
+1001,2026-01-03,Aarav,North,Keyboard,Accessories,2,25,50,Completed
+1002,2026-01-04,Diya,South,Mouse,Accessories,3,15,45,Completed
+1003,2026-01-05,Kabir,West,Monitor,Displays,1,180,180,Pending
+1004,2026-01-06,Anika,East,Webcam,Accessories,2,40,80,Completed
+1005,2026-01-07,Rohan,North,Laptop,Computers,1,750,750,Shipped
+1006,2026-01-08,Mira,South,Headphones,Audio,2,60,120,Completed
+1007,2026-01-09,Arjun,West,Tablet,Computers,1,320,320,Pending
+1008,2026-01-10,Isha,East,Speaker,Audio,3,35,105,Shipped
+1009,2026-01-11,Vihaan,North,Desk Lamp,Office,2,20,40,Completed
+1010,2026-01-12,Meera,South,Notebook,Office,5,8,40,Completed
+1011,2026-01-13,Dev,West,Keyboard,Accessories,1,25,25,Shipped
+1012,2026-01-14,Tara,East,Mouse,Accessories,4,15,60,Completed
+1013,2026-01-15,Aditya,North,Monitor,Displays,2,180,360,Pending
+1014,2026-01-16,Kiara,South,Webcam,Accessories,1,40,40,Completed
+1015,2026-01-17,Reyansh,West,Laptop,Computers,2,750,1500,Shipped
+1016,2026-01-18,Anaya,East,Headphones,Audio,1,60,60,Completed
+1017,2026-01-19,Krish,North,Tablet,Computers,2,320,640,Pending
+1018,2026-01-20,Sara,South,Speaker,Audio,2,35,70,Completed
+1019,2026-01-21,Ishaan,West,Desk Lamp,Office,3,20,60,Shipped
+1020,2026-01-22,Nisha,East,Notebook,Office,10,8,80,Completed
+1021,2026-01-23,Arnav,North,Keyboard,Accessories,3,25,75,Completed
+1022,2026-01-24,Myra,South,Mouse,Accessories,2,15,30,Pending
+1023,2026-01-25,Veer,West,Monitor,Displays,1,180,180,Shipped
+1024,2026-01-26,Alia,East,Webcam,Accessories,3,40,120,Completed
+1025,2026-01-27,Siddharth,North,Laptop,Computers,1,750,750,Completed
+1026,2026-01-28,Navya,South,Headphones,Audio,3,60,180,Pending
+1027,2026-01-29,Advait,West,Tablet,Computers,1,320,320,Shipped
+1028,2026-01-30,Riya,East,Speaker,Audio,1,35,35,Completed
+1029,2026-01-31,Neil,North,Desk Lamp,Office,4,20,80,Completed
+1030,2026-02-01,Siya,South,Notebook,Office,6,8,48,Shipped
+1031,2026-02-02,Vivaan,West,Keyboard,Accessories,2,25,50,Pending
+1032,2026-02-03,Pari,East,Mouse,Accessories,5,15,75,Completed
+1033,2026-02-04,Dhruv,North,Monitor,Displays,3,180,540,Shipped
+1034,2026-02-05,Aanya,South,Webcam,Accessories,2,40,80,Completed
+1035,2026-02-06,Om,West,Laptop,Computers,1,750,750,Pending
+1036,2026-02-07,Anvi,East,Headphones,Audio,2,60,120,Shipped
+1037,2026-02-08,Shiv,North,Tablet,Computers,3,320,960,Completed
+1038,2026-02-09,Kavya,South,Speaker,Audio,4,35,140,Completed
+1039,2026-02-10,Yash,West,Desk Lamp,Office,1,20,20,Pending
+1040,2026-02-11,Avni,East,Notebook,Office,8,8,64,Shipped
+1041,2026-02-12,Ayush,North,Keyboard,Accessories,4,25,100,Completed
+1042,2026-02-13,Prisha,South,Mouse,Accessories,1,15,15,Completed
+1043,2026-02-14,Samar,West,Monitor,Displays,2,180,360,Shipped
+1044,2026-02-15,Ahana,East,Webcam,Accessories,1,40,40,Pending
+1045,2026-02-16,Harsh,North,Laptop,Computers,2,750,1500,Completed
+1046,2026-02-17,Janvi,South,Headphones,Audio,4,60,240,Shipped
+1047,2026-02-18,Manav,West,Tablet,Computers,2,320,640,Completed
+1048,2026-02-19,Saanvi,East,Speaker,Audio,2,35,70,Pending
+1049,2026-02-20,Ansh,North,Desk Lamp,Office,5,20,100,Shipped
+1050,2026-02-21,Trisha,South,Notebook,Office,4,8,32,Completed

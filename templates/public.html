@@ -1,0 +1,17 @@
+{% extends "base.html" %}
+{% block title %}{{ item.name }} · Public report{% endblock %}
+{% block content %}
+<div class="page-heading"><div><p class="eyebrow">PUBLIC REPORT</p><h1>{{ item.name }}</h1>
+<p>Showing the first 100 rows.</p></div>
+<a class="button secondary" href="{{ download_url or url_for('public_download', token=token) }}">Download CSV</a></div>
+{% if item.allow_public_sql %}
+<section class="card">
+  <h2>Read-only SQL</h2>
+  <p>Query the <code>data</code> table using SQLite syntax. Values are text; use <code>CAST</code> for numeric comparisons.</p>
+  {% include "_query.html" %}
+</section>
+{% endif %}
+<section class="card">
+  {% set table_headers = headers %}{% set table_rows = rows %}{% include "_table.html" %}
+</section>
+{% endblock %}

@@ -1,0 +1,62 @@
+{
+  "schema_version": 1,
+  "code": "summarize_report",
+  "trigger_definition": {
+    "trigger_type": "manual",
+    "workflow_code": "summarize_report",
+    "label": "Write an AI summary of a report and of each of its rows"
+  },
+  "job_definitions": [
+    {
+      "code": "read",
+      "job_definition": {"operation": "read_report", "parameters": {}}
+    },
+    {
+      "code": "summarize_rows",
+      "job_definition": {
+        "operation": "summarize_rows",
+        "parameters": {
+          "instructions": "One short sentence for each row. Mention the amount first.",
+          "summary_column": "ai_note",
+          "limit": 20
+        }
+      }
+    },
+    {
+      "code": "summarize_table",
+      "job_definition": {
+        "operation": "summarize_table",
+        "parameters": {
+          "instructions": "Two sentences for a manager. Mention the total amount."
+        }
+      }
+    },
+    {
+      "code": "save_rows",
+      "job_definition": {"operation": "save_report", "parameters": {"name": "Rows with AI notes"}}
+    },
+    {
+      "code": "save_summary",
+      "job_definition": {"operation": "save_report", "parameters": {"name": "AI summary"}}
+    }
+  ],
+  "workflow_definition": {
+    "steps": [
+      {"code": "read", "job_code": "read", "depends_on": [],
+       "inputs": {"report": {"input": "report"}}},
+      {"code": "row_notes", "job_code": "summarize_rows", "depends_on": ["read"],
+       "inputs": {"table": {"step": "read", "output": "table"}}},
+      {"code": "overview", "job_code": "summarize_table", "depends_on": ["read"],
+       "inputs": {"table": {"step": "read", "output": "table"}}},
+      {"code": "save_rows", "job_code": "save_rows", "depends_on": ["row_notes"],
+       "inputs": {"table": {"step": "row_notes", "output": "table"}}},
+      {"code": "save_summary", "job_code": "save_summary", "depends_on": ["overview"],
+       "inputs": {"table": {"step": "overview", "output": "table"}}}
+    ],
+    "outputs": {
+      "rows_report": {"step": "save_rows", "output": "report"},
+      "summary_report": {"step": "save_summary", "output": "report"},
+      "summary": {"step": "overview", "output": "summary"}
+    }
+  }
+}

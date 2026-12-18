@@ -1,0 +1,17 @@
+{% extends "base.html" %}
+{% block title %}Prepared ML datasets · Cliosight Demo{% endblock %}
+{% block content %}
+<a href="{{ url_for('home') }}">← Back to workspace</a>
+<section class="card">
+  <h1>Prepared ML datasets</h1>
+  <p>The source dataset was not changed.</p>
+  <ul>
+    {% for part, dataset_id in ids.items() %}
+    <li><a href="{{ url_for('dataset', dataset_id=dataset_id) }}">{{ "Training" if part == "train" else part|capitalize }} dataset</a> ({{ summary.rows[part] }} rows)</li>
+    {% endfor %}
+  </ul>
+  <h2>Training-derived transformations</h2>
+  <p>Record these values for future data; this prototype does not yet save reusable preprocessing models.</p>
+  <pre>{{ summary|tojson(indent=2) }}</pre>
+</section>
+{% endblock %}

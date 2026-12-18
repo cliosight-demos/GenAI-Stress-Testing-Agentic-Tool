@@ -1,0 +1,15 @@
+[Unit]
+Description=Cliosight demo %i
+After=network.target
+
+[Service]
+WorkingDirectory=%h/cliosight-demo
+EnvironmentFile=-%h/.config/cliosight/demo.env
+ExecStart=%h/cliosight-demo/.venv-linux/bin/python -m deploy.linux %i
+Restart=on-failure
+RestartSec=5
+UMask=0077
+NoNewPrivileges=true
+
+[Install]
+WantedBy=default.target

@@ -1,0 +1,88 @@
+{
+  "schema_version": 1,
+  "code": "email_report",
+  "trigger_definition": {
+    "trigger_type": "manual",
+    "workflow_code": "email_report",
+    "label": "Clean a report and email it through the local mail server"
+  },
+  "job_definitions": [
+    {
+      "code": "read",
+      "job_definition": {
+        "operation": "read_report",
+        "parameters": {}
+      }
+    },
+    {
+      "code": "clean",
+      "job_definition": {
+        "operation": "clean",
+        "parameters": {
+          "trim": true,
+          "deduplicate": true
+        }
+      }
+    },
+    {
+      "code": "send",
+      "job_definition": {
+        "operation": "send_email",
+        "parameters": {
+          "to": [
+            "cliosight@localhost"
+          ],
+          "subject": "Your Cliosight report",
+          "message": "The cleaned report is attached as a CSV file.",
+          "attach_csv": true
+        }
+      }
+    }
+  ],
+  "workflow_definition": {
+    "steps": [
+      {
+        "code": "read",
+        "job_code": "read",
+        "depends_on": [],
+        "inputs": {
+          "report": {
+            "input": "report"
+          }
+        }
+      },
+      {
+        "code": "clean",
+        "job_code": "clean",
+        "depends_on": [
+          "read"
+        ],
+        "inputs": {
+          "table": {
+            "step": "read",
+            "output": "table"
+          }
+        }
+      },
+      {
+        "code": "send",
+        "job_code": "send",
+        "depends_on": [
+          "clean"
+        ],
+        "inputs": {
+          "table": {
+            "step": "clean",
+            "output": "table"
+          }
+        }
+      }
+    ],
+    "outputs": {
+      "email": {
+        "step": "send",
+        "output": "email"
+      }
+    }
+  }
+}

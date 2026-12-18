@@ -1,0 +1,328 @@
+import copy
+import importlib.util
+import json
+import os
+import tempfile
+import threading
+import unittest
+from pathlib import Path
+from unittest.mock import MagicMock, patch
+
+if any(importlib.util.find_spec(module) is None for module in ("jsonschema", "sklearn", "joblib")):
+    raise unittest.SkipTest("Install requirements-automation.txt to run automation tests.")
+
+import joblib
+import numpy as np
+import pandas as pd
+import requests
+from jsonschema import ValidationError
+
+from automation import ROOT, WorkflowFailed, WorkflowPaused, WorkflowRunner, validate_definition
+from automation_jobs import ArtifactStore, local_summary
+
+
+class FakeClient:
+    base_url = "http://127.0.0.1:5000"
+
+    def __init__(self):
+        self.username = "test_owner"
+        self.frame = pd.DataFrame({
+            "quantity": [str(i) if i % 11 else "" for i in range(1, 41)],
+            "unit_price": [str(i * 3) for i in range(1, 41)],
+            "total": [str(i * i * 3) for i in range(1, 41)],
+            "region": ["West" if i % 2 else "East" for i in range(40)],
+            "category": ["A" if i % 3 else "B" for i in range(40)],
+            "status": ["Completed" if i % 2 else "Pending" for i in range(40)],
+        })
+        self.reports_created = []
+        self.read_count = 0
+
+    def session_info(self):
+        return {"username": self.username, "csrf_token": "fixture"}
+
+    def read_report(self, report):
+        self.read_count += 1
+        return self.frame.copy()
+
+    def create_report(self, name, frame):
+        self.reports_created.append((name, frame.copy()))
+        report_id = len(self.reports_created)
+        return {"id": report_id, "dataset_id": report_id, "url": self.base_url + f"/reports/{report_id}"}
+
+
+def definition():
+    return json.loads((ROOT / "examples" / "local_ai_ml_workflow.json").read_text())
+
+
+def copy_workflow():
+    value = definition()
+    value["job_definitions"] = [job for job in value["job_definitions"] if job["code"] in ("read", "save_ai")]
+    value["workflow_definition"] = {
+        "steps": [
+            {"code": "read", "job_code": "read", "depends_on": [],
+             "inputs": {"report": {"input": "report"}}},
+            {"code": "save", "job_code": "save_ai", "depends_on": ["read"],
+             "inputs": {"table": {"step": "read", "output": "table"}}},
+            {"code": "save_again", "job_code": "save_ai", "depends_on": ["save"],
+             "inputs": {"table": {"step": "read", "output": "table"}}},
+        ],
+        "outputs": {"report": {"step": "save", "output": "report"}},
+    }
+    return value
+
+
+class AutomationTests(unittest.TestCase):
+    def setUp(self):
+        self.temporary = tempfile.TemporaryDirectory()
+        self.directory = Path(self.temporary.name)
+        self.client = FakeClient()
+
+    def tearDown(self):
+        self.temporary.cleanup()
+
+    def test_graph_and_parameter_validation_before_any_work(self):
+        original = definition()
+        self.assertEqual(len(validate_definition(original, {"report": 1})), 7)
+        variants = []
+        value = copy.deepcopy(original)
+        value["workflow_definition"]["steps"][0]["depends_on"] = ["clean"]
+        variants.append(value)
+        value = copy.deepcopy(original)
+        value["workflow_definition"]["steps"][2]["depends_on"] = []
+        variants.append(value)
+        value = copy.deepcopy(original)
+        value["workflow_definition"]["steps"][0]["job_code"] = "missing"
+        variants.append(value)
+        value = copy.deepcopy(original)
+        value["job_definitions"][3]["job_definition"]["parameters"]["numeric_columns"] = ["status"]
+        variants.append(value)
+        value = copy.deepcopy(original)
+        value["job_definitions"][4]["job_definition"]["max_attempts"] = 2
+        variants.append(value)
+        value = copy.deepcopy(original)
+        value["job_definitions"][2]["job_definition"]["parameters"]["api_key"] = "not-allowed"
+        variants.append(value)
+        value = copy.deepcopy(original)
+        value["trigger_definition"]["trigger_type"] = "update"
+        variants.append(value)
+        value = copy.deepcopy(original)
+        value["workflow_definition"]["outputs"]["model"]["output"] = "missing"
+        variants.append(value)
+        runner = WorkflowRunner(self.client, self.directory)
+        for value in variants:
+            with self.subTest(value=value), self.assertRaises((ValueError, ValidationError)):
+                runner.run(value, {"report": 1}, "invalid")
+        self.assertEqual(self.client.read_count, 0)
+        self.assertEqual(self.client.reports_created, [])
+
+    def test_account_database_backup_workflow_job_returns_verified_artifact_once(self):
+        workflow = {
+            "schema_version": 1,
+            "code": "database_backup",
+            "trigger_definition": {
+                "trigger_type": "manual", "workflow_code": "database_backup",
+            },
+            "job_definitions": [{
+                "code": "backup",
+                "job_definition": {"operation": "backup_account_database", "parameters": {}},
+            }],
+            "workflow_definition": {
+                "steps": [{
+                    "code": "backup", "job_code": "backup",
+                    "depends_on": [], "inputs": {},
+                }],
+                "outputs": {
+                    "artifact": {"step": "backup", "output": "backup"},
+                    "verification": {"step": "backup", "output": "verification"},
+                },
+            },
+        }
+        artifact = {"id": "a" * 32, "size_bytes": 100, "sha256": "b" * 64}
+        verified = {"valid": True, "scope": "registered_account_database_data", "restore_supported": True}
+        runner = WorkflowRunner(self.client, self.directory)
+        with patch.object(
+            self.client, "create_account_backup",
+            return_value={"backup": artifact, "verification": verified}, create=True,
+        ) as create_backup:
+            result = runner.run(workflow, {}, "database-backup")
+        self.assertEqual(result["status"], "succeeded")
+        self.assertEqual(result["outputs"]["artifact"], artifact)
+        self.assertEqual(result["outputs"]["verification"], verified)
+        create_backup.assert_called_once_with()
+
+        workflow["job_definitions"][0]["job_definition"]["max_attempts"] = 2
+        with self.assertRaisesRegex(ValueError, "backups"):
+            validate_definition(workflow, {})
+
+    def test_real_ml_pipeline_training_only_preprocessing_and_persistent_replay(self):
+        runner = WorkflowRunner(self.client, self.directory)
+        summary = (pd.DataFrame([{"summary": "Fixture summary"}]), {"rows": 40}, {"name": "fixture"})
+        with patch("automation_jobs.local_summary", return_value=summary):
+            run = runner.run(definition(), {"report": 1}, "complete")
+        self.assertEqual(run["status"], "succeeded")
+        self.assertTrue(all(step["status"] == "succeeded" for step in run["steps"]))
+        self.assertEqual(len(self.client.reports_created), 3)
+        store = ArtifactStore(Path(run["artifact_directory"]))
+        model = joblib.load(store.path(run["outputs"]["model"]["file"]))
+        classifier = next(step for step in run["steps"] if step["code"] == "classify")
+        split = json.loads(store.path(classifier["output"]["split"]["file"]).read_text())
+        self.assertFalse(set(split["train_indices"]) & set(split["test_indices"]))
+        self.assertEqual(sorted(split["train_indices"] + split["test_indices"]), list(range(40)))
+        train = self.client.frame.iloc[split["train_indices"]]
+        expected = np.nanmedian(pd.to_numeric(train["quantity"], errors="coerce"))
+        imputer = model["pipeline"].named_steps["prepare"].named_transformers_["numeric"].named_steps["impute"]
+        self.assertAlmostEqual(imputer.statistics_[0], expected)
+        self.assertNotIn("status", model["features"])
+        predicted = self.client.reports_created[2][1]
+        self.assertEqual(len(predicted), len(split["test_indices"]))
+        self.assertEqual(predicted["actual"].tolist(),
+                         self.client.frame.iloc[split["test_indices"]]["status"].tolist())
+        held_out = self.client.frame.iloc[split["test_indices"]][model["features"]].copy()
+        for column in model["parameters"]["numeric_columns"]:
+            held_out[column] = pd.to_numeric(held_out[column], errors="coerce")
+        self.assertEqual(model["pipeline"].predict(held_out).tolist(), predicted["predicted"].tolist())
+        metrics = self.client.reports_created[1][1].set_index("metric")["value"]
+        self.assertTrue(0 <= float(metrics["f1_macro"]) <= 1)
+        self.assertIn("baseline_f1_macro", metrics.index)
+        reloaded = WorkflowRunner(self.client, self.directory)
+        self.assertEqual(reloaded.run(definition(), {"report": 1}, "complete")["id"], run["id"])
+        self.assertEqual(self.client.read_count, 1)
+        self.assertEqual(len(self.client.reports_created), 3)
+        with self.assertRaisesRegex(ValueError, "different inputs"):
+            reloaded.run(definition(), {"report": 2}, "complete")
+
+    def test_failed_write_is_recorded_and_never_automatically_replayed(self):
+        runner = WorkflowRunner(self.client, self.directory)
+        with patch.object(self.client, "create_report", side_effect=requests.Timeout("uncertain write")) as save:
+            with self.assertRaises(WorkflowFailed) as caught:
+                runner.run(copy_workflow(), {"report": 1}, "failure")
+            run = runner.get_run(caught.exception.run_id)
+            self.assertEqual(run["status"], "failed")
+            self.assertEqual([step["status"] for step in run["steps"]], ["succeeded", "failed", "skipped"])
+            with self.assertRaises(WorkflowFailed):
+                runner.run(copy_workflow(), {"report": 1}, "failure")
+            self.assertEqual(save.call_count, 1)
+            self.assertIn("uncertain write", run["error"])
+        with patch("automation.ArtifactStore", side_effect=OSError("cannot create artifacts")):
+            with self.assertRaises(WorkflowFailed) as initialization:
+                runner.run(copy_workflow(), {"report": 1}, "initialization-failure")
+        failed = runner.get_run(initialization.exception.run_id)
+        self.assertEqual(failed["status"], "failed")
+        self.assertTrue(all(step["status"] == "skipped" for step in failed["steps"]))
+
+    def test_paused_run_resumes_without_replaying_succeeded_steps(self):
+        runner = WorkflowRunner(self.client, self.directory)
+        controls = iter([None, "pause", None])
+        with self.assertRaises(WorkflowPaused) as paused:
+            runner.run(copy_workflow(), {"report": 1}, "pause-run", lambda: next(controls))
+        detail = runner.get_run(paused.exception.run_id)
+        self.assertEqual([step["status"] for step in detail["steps"]],
+                         ["succeeded", "pending", "pending"])
+        self.assertEqual(self.client.read_count, 1)
+        resumed = runner.run(copy_workflow(), {"report": 1}, "pause-run")
+        self.assertEqual(resumed["status"], "succeeded")
+        self.assertEqual(self.client.read_count, 1)
+        self.assertEqual(len(self.client.reports_created), 2)
+
+    def test_transport_read_retry_and_account_isolation(self):
+        runner = WorkflowRunner(self.client, self.directory)
+        with patch.object(self.client, "read_report", side_effect=[
+            requests.ConnectionError("temporary"), self.client.frame,
+        ]), patch("automation.time.sleep"):
+            run = runner.run(copy_workflow(), {"report": 1}, "retry")
+        self.assertEqual(run["steps"][0]["attempts"], 2)
+        self.client.username = "different_owner"
+        with self.assertRaisesRegex(ValueError, "account changed"):
+            runner.run(copy_workflow(), {"report": 1}, "new")
+        other = WorkflowRunner(self.client, self.directory)
+        with self.assertRaisesRegex(ValueError, "not found"):
+            other.get_run(run["id"])
+
+    def test_artifacts_reject_escape_and_tampering(self):
+        store = ArtifactStore(self.directory / "artifacts")
+        with self.assertRaises(ValueError):
+            store.path("../elsewhere.csv")
+        reference = store.write_table("data.csv", self.client.frame)
+        store.path("data.csv").write_text("quantity\nchanged\n")
+        with self.assertRaisesRegex(ValueError, "checksum"):
+            store.read_table(reference)
+
+    def test_local_ai_sends_only_statistics_and_validates_completion(self):
+        frame = self.client.frame.assign(customer="PRIVATE_NAME_NOT_FOR_MODEL")
+        params = {"model": "fixture:4b", "numeric_columns": ["quantity"], "timeout_seconds": 30}
+        http = MagicMock()
+        tags = MagicMock(status_code=200)
+        tags.json.return_value = {"models": [{"name": "fixture:4b", "digest": "fixture-digest"}]}
+        generated = MagicMock(status_code=200)
+        generated.json.return_value = {"done": True, "response": '{"summary": "A bounded summary."}'}
+        http.get.return_value = tags
+        http.post.return_value = generated
+        with patch("automation_jobs.requests.Session") as factory:
+            factory.return_value.__enter__.return_value = http
+            table, stats, model = local_summary(frame, params)
+            self.assertFalse(http.trust_env)
+            payload = http.post.call_args.kwargs["json"]
+            self.assertNotIn("PRIVATE_NAME_NOT_FOR_MODEL", payload["prompt"])
+            self.assertNotIn("customer", payload["prompt"])
+            self.assertEqual(stats["rows"], 40)
+            self.assertTrue(model["review_required"])
+            self.assertEqual(table.iloc[0]["summary"], "A bounded summary.")
+            generated.json.return_value = {"done": True, "response": '{"summary": "ok", "extra": 1}'}
+            with self.assertRaises(ValidationError):
+                local_summary(frame, params)
+            generated.json.return_value = {"done": True, "done_reason": "length", "response": "{}"}
+            with self.assertRaisesRegex(ValueError, "output budget"):
+                local_summary(frame, params)
+            tags.json.return_value = {"models": []}
+            calls = http.post.call_count
+            with self.assertRaisesRegex(ValueError, "not installed"):
+                local_summary(frame, params)
+            self.assertEqual(http.post.call_count, calls)
+
+    @unittest.skipUnless(os.environ.get("CLIOSIGHT_TEST_OLLAMA") == "1", "Requires running local Ollama")
+    def test_live_ollama_and_ml_over_temporary_http_api(self):
+        from werkzeug.serving import make_server
+        from app import app, init_db
+        from cliosight_client import CliosightClient
+
+        old_config = {key: app.config[key] for key in ("DATABASE", "TESTING", "SECRET_KEY")}
+        app.config.update(DATABASE=str(self.directory / "http.sqlite3"), TESTING=True,
+                          SECRET_KEY=os.urandom(32))
+        server = None
+        thread = None
+        try:
+            init_db()
+            registration = app.test_client()
+            csrf = registration.get("/api/session").get_json()["csrf_token"]
+            response = registration.post("/register", headers={"X-CSRF-Token": csrf}, data={
+                "username": "automation_fixture", "password": "local-fixture-only",
+            })
+            self.assertEqual(response.status_code, 302)
+            server = make_server("127.0.0.1", 0, app, threaded=True)
+            thread = threading.Thread(target=server.serve_forever)
+            thread.start()
+            client = CliosightClient(f"http://127.0.0.1:{server.server_port}")
+            client.login("automation_fixture", "local-fixture-only")
+            frame = pd.read_csv(ROOT / "sample-sales.csv", dtype=str, keep_default_na=False)
+            source = client.create_report("Automation source fixture", frame)
+            runner = WorkflowRunner(client, self.directory / "live-runs")
+            result = runner.run(definition(), {"report": source["id"]}, "live-local")
+            self.assertEqual(result["status"], "succeeded")
+            self.assertTrue(client.read_report(source["id"]).equals(frame))
+            for key in ("ai_report", "metrics_report", "predictions_report"):
+                self.assertFalse(client.read_report(result["outputs"][key]["id"]).empty)
+            summary = client.read_report(result["outputs"]["ai_report"]["id"])
+            print("\nLIVE LOCAL AI:", summary.iloc[0]["summary"])
+            print("LIVE ML METRICS:", client.read_report(result["outputs"]["metrics_report"]["id"]).to_dict("records"))
+            self.assertEqual(len(client.reports()), 4)
+        finally:
+            if server is not None:
+                server.shutdown()
+                if thread is not None:
+                    thread.join()
+                server.server_close()
+            app.config.update(old_config)
+
+
+if __name__ == "__main__":
+    unittest.main()

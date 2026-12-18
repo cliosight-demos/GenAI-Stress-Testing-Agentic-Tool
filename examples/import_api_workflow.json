@@ -1,0 +1,42 @@
+{
+  "schema_version": 1,
+  "code": "import_public_api",
+  "trigger_definition": {
+    "trigger_type": "manual",
+    "workflow_code": "import_public_api",
+    "label": "Import an allowlisted JSON API and save a report"
+  },
+  "job_definitions": [
+    {
+      "code": "import",
+      "job_definition": {
+        "operation": "import_external_api",
+        "parameters": {
+          "url": "https://api.example.com/v1/items",
+          "data_path": "items",
+          "auth_env": "EXAMPLE_API_TOKEN",
+          "timeout_seconds": 30,
+          "pages": 1,
+          "max_rows": 1000
+        }
+      }
+    },
+    {
+      "code": "save",
+      "job_definition": {
+        "operation": "save_report",
+        "parameters": {"name": "External API import"}
+      }
+    }
+  ],
+  "workflow_definition": {
+    "steps": [
+      {"code": "import", "job_code": "import", "depends_on": [], "inputs": {}},
+      {"code": "save", "job_code": "save", "depends_on": ["import"],
+       "inputs": {"table": {"step": "import", "output": "table"}}}
+    ],
+    "outputs": {
+      "report": {"step": "save", "output": "report"}
+    }
+  }
+}

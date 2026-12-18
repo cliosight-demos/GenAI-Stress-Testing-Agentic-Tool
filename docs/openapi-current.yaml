@@ -1,0 +1,2323 @@
+openapi: 3.0.3
+info:
+  title: Cliosight local prototype API (implemented)
+  version: 0.1.0
+  description: |
+    Reference for the current prototype, not the production Cliosight API.
+    The documentation version is not a released SDK version.
+    Includes every /api operation and the supporting HTML authentication POSTs.
+    Local Ollama draft generation is available. Queued workflow runs are
+    executed by a separate local worker process (automation_worker.py). No
+    bearer authentication or cloud integrations exist.
+    Use locally with trusted data. This application is not ready for public deployment.
+    Read api-guide.md for limits, data-loss semantics and browser-only operations.
+servers:
+  - url: http://127.0.0.1:5000
+    description: Local development server
+tags:
+  - name: Authentication
+  - name: Datasets
+  - name: Preparation
+  - name: Machine learning
+  - name: Reports
+  - name: Notebooks
+  - name: Automation
+  - name: AI summaries
+  - name: Agent
+security:
+  - sessionCookie: []
+paths:
+  /api/ai/model-config:
+    get:
+      tags: [Agent, AI summaries, Automation]
+      operationId: getAiModelConfig
+      summary: Read server-wide local AI model settings
+      description: Only the first registered account may read or change these settings.
+      responses:
+        '200':
+          description: Effective server-wide model settings
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/AiModelConfig'}
+        default: {$ref: '#/components/responses/ApiError'}
+    put:
+      tags: [Agent, AI summaries, Automation]
+      operationId: setAiModelConfig
+      summary: Replace server-wide local AI model settings
+      description: |
+        Only the first registered account may update settings. Saved names are
+        not checked for installation until a model is used; models are never
+        downloaded. The app and worker must use the same CLIOSIGHT_INSTANCE.
+      security: [{sessionCookie: [], csrfToken: []}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/AiModelConfig'}
+      responses:
+        '200':
+          description: Saved server-wide model settings
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/AiModelConfig'}
+        default: {$ref: '#/components/responses/ApiError'}
+  /api/integrity-check:
+    post:
+      tags: [Automation]
+      operationId: checkAccountIntegrity
+      summary: Run selected partial, read-only integrity checks
+      description: |
+        Checks only the selected areas of the application SQLite database
+        and authenticated account. Optionally checks the configured account's
+        separate A2A reporting database and MySQL dataset readability. Does not check working
+        files, separate workflow databases, backups or code safety.
+      security:
+        - sessionCookie: []
+          csrfToken: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [checks]
+              properties:
+                checks:
+                  type: array
+                  minItems: 1
+                  uniqueItems: true
+                  items:
+                    type: string
+                    enum: [sqlite_integrity, foreign_keys, dataset_tables, notebook_format, ownership, reporting_history, mysql_datasets]
+      responses:
+        '200':
+          description: Findings and explicitly performed checks
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [issues, checks_performed, datasets_checked, notebooks_checked, mysql_datasets_unchecked, mysql_datasets_checked, reporting_tasks_checked]
+                properties:
+                  issues: {type: array, items: {type: string}}
+                  checks_performed: {type: array, items: {type: string}}
+                  datasets_checked: {type: integer, nullable: true}
+                  notebooks_checked: {type: integer, nullable: true}
+                  mysql_datasets_unchecked: {type: integer, nullable: true}
+                  mysql_datasets_checked: {type: integer, nullable: true}
+                  reporting_tasks_checked: {type: integer, nullable: true}
+        '503': {description: Check could not be completed}
+        default: {$ref: '#/components/responses/ApiError'}
+  /api/account-backups:
+    get:
+      tags: [Automation]
+      operationId: listAccountBackups
+      summary: List verified private backups for the signed-in account
+      responses:
+        '200':
+          description: Owner-scoped artifact metadata and verification summaries
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [backups]
+                properties:
+                  backups: {type: array, items: {$ref: '#/components/schemas/AccountBackup'}}
+        default: {$ref: '#/components/responses/ApiError'}
+    post:
+      tags: [Automation]
+      operationId: createAccountDatabaseBackup
+      summary: Create and verify an account-database-scoped backup
+      description: |
+        Explicitly marks Jupyter working files, separate WorkflowRunner state,
+        A2A reporting history, and MySQL schema/credential state as not included.
+        MySQL dataset rows restore as SQLite datasets. This is not a full
+        instance backup or coordinated point-in-time snapshot.
+      security:
+        - sessionCookie: []
+          csrfToken: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+      responses:
+        '201':
+          description: Stored archive metadata and structural/restore preflight verification
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [backup, verification]
+                properties:
+                  backup: {$ref: '#/components/schemas/AccountBackup'}
+                  verification: {$ref: '#/components/schemas/AccountBackupVerification'}
+        '503': {description: Backup could not be created and verified}
+        default: {$ref: '#/components/responses/ApiError'}
+  /api/account-backups/{backup_id}:
+    parameters:
+      - name: backup_id
+        in: path
+        required: true
+        schema: {type: string, pattern: '^[0-9a-f]{32}$'}
+    get:
+      tags: [Automation]
+      operationId: readAccountBackup
+      summary: Read and verify one account-owned backup
+      responses:
+        '200':
+          description: Verified owner-scoped artifact metadata
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [backup, verification]
+                properties:
+                  backup: {$ref: '#/components/schemas/AccountBackup'}
+                  verification: {$ref: '#/components/schemas/AccountBackupVerification'}
+        '404': {description: Artifact is not owned by this account}
+        '503': {description: Artifact failed verification}
+        default: {$ref: '#/components/responses/ApiError'}
+  /api/account-backups/{backup_id}/verify:
+    parameters:
+      - name: backup_id
+        in: path
+        required: true
+        schema: {type: string, pattern: '^[0-9a-f]{32}$'}
+    post:
+      tags: [Automation]
+      operationId: verifyAccountBackup
+      summary: Re-verify one account-owned artifact
+      security:
+        - sessionCookie: []
+          csrfToken: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+      responses:
+        '200':
+          description: Verification and restore preflight summary
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [backup, verification]
+                properties:
+                  backup: {$ref: '#/components/schemas/AccountBackup'}
+                  verification: {$ref: '#/components/schemas/AccountBackupVerification'}
+        '404': {description: Artifact is not owned by this account}
+        '503': {description: Artifact failed verification}
+        default: {$ref: '#/components/responses/ApiError'}
+  /api/account-backups/{backup_id}/download:
+    parameters:
+      - name: backup_id
+        in: path
+        required: true
+        schema: {type: string, pattern: '^[0-9a-f]{32}$'}
+    get:
+      tags: [Automation]
+      operationId: downloadAccountBackup
+      summary: Download a verified account-owned archive
+      responses:
+        '200':
+          description: Verified ZIP archive
+          content:
+            application/zip:
+              schema: {type: string, format: binary}
+        '404': {description: Artifact is not owned by this account}
+        '503': {description: Artifact failed verification}
+        default: {$ref: '#/components/responses/ApiError'}
+  /api/agent/query:
+    post:
+      tags: [Agent]
+      operationId: queryReadOnlyAgent
+      summary: Ask the local read-only agent
+      description: |
+        Uses the configured local primary model and one owner-scoped read-only
+        tool by default. An optional limit of up to three allows a single
+        preplanned batch, without selecting tools based on data read. Dataset and report reads require an ID in the goal and
+        return limited previews. The configured reviewer checks every answer;
+        flagged answers are withheld. Human review remains necessary. Audit
+        metadata is recorded in owner-scoped automation events. Cancellation
+        takes effect at safe checkpoints, not during a model call. Agent-selected
+        writes and adaptive multi-step planning are not implemented.
+      security:
+        - sessionCookie: []
+          csrfToken: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [goal]
+              properties:
+                goal: {type: string, minLength: 1, maxLength: 2000}
+                max_tools: {type: integer, minimum: 1, maximum: 3, default: 1}
+                request_id: {type: string, format: uuid, description: Canonical UUID used to cancel this request.}
+      responses:
+        '200':
+          description: Agent answer and selected tool, if any
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [answer, model, tool, review, review_required, request_id]
+                properties:
+                  answer: {type: string}
+                  model: {type: string}
+                  request_id: {type: string, format: uuid}
+                  tool: {type: object, nullable: true}
+                  tools:
+                    type: array
+                    description: Present when max_tools is greater than one.
+                    items: {type: object}
+                  review:
+                    type: object
+                    required: [model, approved, reason]
+                    properties:
+                      model: {type: string}
+                      approved: {type: boolean}
+                      reason: {type: string}
+                  review_required: {type: boolean, enum: [true]}
+        '503': {description: Local model or its response is unavailable}
+        default: {$ref: '#/components/responses/ApiError'}
+  /api/agent/query/{request_id}/cancel:
+    post:
+      tags: [Agent]
+      operationId: cancelAgentQuery
+      summary: Request cooperative cancellation of an active agent query
+      description: Requires the same account and CSRF token. In-flight model calls finish before cancellation takes effect.
+      security:
+        - sessionCookie: []
+          csrfToken: []
+      parameters:
+        - {name: request_id, in: path, required: true, schema: {type: string, format: uuid}}
+      responses:
+        '202': {description: Cancellation requested}
+        '404': {description: Request not found for this account}
+        '409': {description: Request already finished}
+        default: {$ref: '#/components/responses/ApiError'}
+  /api/agent/proposals:
+    post:
+      tags: [Agent]
+      operationId: proposeAgentReport
+      summary: Propose a report from an exact reviewer-approved answer
+      description: Creates no report. Proposal contents are stored in the account's automation event log and expire for approval after 15 minutes.
+      security:
+        - sessionCookie: []
+          csrfToken: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [request_id, name, answer]
+              properties:
+                request_id: {type: string, format: uuid}
+                name: {type: string, maxLength: 200}
+                answer: {type: string, maxLength: 4000}
+      responses:
+        '201': {description: Reviewable proposal with confirmation}
+        '409': {description: The answer is not an approved result of this account's request}
+        default: {$ref: '#/components/responses/ApiError'}
+  /api/agent/proposals/{proposal_id}:
+    get:
+      tags: [Agent]
+      operationId: getAgentProposal
+      summary: Review an account-owned proposal
+      parameters:
+        - {name: proposal_id, in: path, required: true, schema: {type: string, format: uuid}}
+      responses:
+        '200': {description: Proposal, status, and confirmation}
+        '404': {description: Proposal not found}
+        default: {$ref: '#/components/responses/ApiError'}
+  /api/agent/proposals/{proposal_id}/approve:
+    post:
+      tags: [Agent]
+      operationId: approveAgentProposal
+      summary: Approve creation of the reviewed report
+      description: Requires confirmation for the exact proposal. Creation emits normal dataset and report events.
+      security:
+        - sessionCookie: []
+          csrfToken: []
+      parameters:
+        - {name: proposal_id, in: path, required: true, schema: {type: string, format: uuid}}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [confirmation]
+              properties:
+                confirmation: {type: string}
+      responses:
+        '201': {description: Report created}
+        '200': {description: Previously approved report returned}
+        '409': {description: Proposal changed, expired, or was rejected}
+        default: {$ref: '#/components/responses/ApiError'}
+  /api/agent/proposals/{proposal_id}/reject:
+    post:
+      tags: [Agent]
+      operationId: rejectAgentProposal
+      summary: Reject an account-owned proposal
+      security:
+        - sessionCookie: []
+          csrfToken: []
+      parameters:
+        - {name: proposal_id, in: path, required: true, schema: {type: string, format: uuid}}
+      responses:
+        '200': {description: Proposal rejected}
+        '409': {description: Proposal was already approved}
+        default: {$ref: '#/components/responses/ApiError'}
+  /api/session:
+    get:
+      tags: [Authentication]
+      operationId: getSession
+      summary: Obtain session information and a CSRF token
+      security: []
+      description: |
+        Also creates an anonymous session cookie if necessary. Keep this cookie
+        when submitting the returned token. Login rotates both session state and
+        the CSRF token; call this endpoint again after successful login.
+      responses:
+        '200':
+          description: Current session, including anonymous sessions
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [csrf_token, username]
+                properties:
+                  csrf_token: {type: string}
+                  username: {type: string, nullable: true}
+              example: {csrf_token: example-token, username: null}
+  /register:
+    post:
+      tags: [Authentication]
+      operationId: registerAccount
+      summary: Register through the HTML authentication handler
+      description: |
+        Not a JSON API. Username is trimmed; valid length is 1-80 characters.
+        Password must contain at least 8 characters. Registration does not log in.
+        Validation failure or a duplicate username renders HTML with a flash message
+        and status 200. A missing/invalid CSRF token produces HTML status 400.
+      security:
+        - sessionCookie: []
+          csrfToken: []
+      requestBody:
+        required: true
+        content:
+          application/x-www-form-urlencoded:
+            schema:
+              $ref: '#/components/schemas/Credentials'
+      responses:
+        '302': {description: Account created; Location points to /login}
+        '200': {$ref: '#/components/responses/AuthHtml'}
+        '400': {$ref: '#/components/responses/HtmlBadRequest'}
+  /login:
+    post:
+      tags: [Authentication]
+      operationId: login
+      summary: Sign in through the HTML authentication handler
+      description: |
+        Not a JSON API. Send the anonymous session cookie and its CSRF token.
+        Success redirects to / and rotates the CSRF token. Invalid credentials
+        return HTML status 200, not 401. Verify username using GET /api/session.
+      security:
+        - sessionCookie: []
+          csrfToken: []
+      requestBody:
+        required: true
+        content:
+          application/x-www-form-urlencoded:
+            schema:
+              $ref: '#/components/schemas/Credentials'
+      responses:
+        '302': {description: Logged in; Location points to /; updated session cookie}
+        '200': {$ref: '#/components/responses/AuthHtml'}
+        '400': {$ref: '#/components/responses/HtmlBadRequest'}
+  /logout:
+    post:
+      tags: [Authentication]
+      operationId: logout
+      summary: Clear the authenticated session
+      security:
+        - sessionCookie: []
+          csrfToken: []
+      responses:
+        '302': {description: 'Session cleared, or already unauthenticated; redirects to /login'}
+        '400': {$ref: '#/components/responses/HtmlBadRequest'}
+  /api/notebooks:
+    get:
+      tags: [Notebooks]
+      operationId: listNotebooks
+      responses:
+        '200':
+          description: Owner's stored notebooks, newest changes first
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  notebooks:
+                    type: array
+                    items: {$ref: '#/components/schemas/NotebookInfo'}
+        default: {$ref: '#/components/responses/ApiError'}
+    post:
+      tags: [Notebooks]
+      operationId: uploadNotebook
+      security: [{sessionCookie: [], csrfToken: []}]
+      requestBody: {$ref: '#/components/requestBodies/NotebookUpload'}
+      responses:
+        '201':
+          description: Source-only notebook stored
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/NotebookInfo'}
+        default: {$ref: '#/components/responses/ApiError'}
+  /api/notebooks/{id}:
+    parameters:
+      - {name: id, in: path, required: true, schema: {type: integer}}
+    get:
+      tags: [Notebooks]
+      operationId: readNotebook
+      responses:
+        '200':
+          description: Source-only Jupyter v4 notebook
+          content:
+            application/json:
+              schema: {type: object}
+        default: {$ref: '#/components/responses/ApiError'}
+    put:
+      tags: [Notebooks]
+      operationId: replaceNotebook
+      security: [{sessionCookie: [], csrfToken: []}]
+      requestBody: {$ref: '#/components/requestBodies/NotebookUpload'}
+      responses:
+        '200':
+          description: Stored notebook replaced
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/NotebookInfo'}
+        default: {$ref: '#/components/responses/ApiError'}
+    delete:
+      tags: [Notebooks]
+      operationId: deleteNotebook
+      security: [{sessionCookie: [], csrfToken: []}]
+      responses:
+        '204': {description: Stored notebook deleted; local working copies unaffected}
+        default: {$ref: '#/components/responses/ApiError'}
+  /api/notebooks/{id}/download:
+    parameters:
+      - {name: id, in: path, required: true, schema: {type: integer}}
+    get:
+      tags: [Notebooks]
+      operationId: downloadNotebook
+      responses:
+        '200':
+          description: Source-only .ipynb attachment
+          content:
+            application/x-ipynb+json:
+              schema: {type: string, format: binary}
+        default: {$ref: '#/components/responses/ApiError'}
+  /api/notebooks/{id}/verify:
+    parameters:
+      - {name: id, in: path, required: true, schema: {type: integer}}
+    post:
+      tags: [Notebooks]
+      operationId: verifyNotebookPythonSyntax
+      summary: Statically compile each owned notebook code cell
+      description: |
+        Checks Python syntax and compile-time scope rules with the current
+        Cliosight interpreter, applies an approved import-root allowlist, and
+        flags selected obvious risky API calls. Violations invalidate this
+        static check but do not prevent running a notebook in JupyterLab. It
+        does not execute code, assess safety, or provide execution isolation.
+        Indirect and dynamically constructed operations may not be detected.
+      security: [{sessionCookie: [], csrfToken: []}]
+      responses:
+        '200':
+          description: Static Python syntax and policy result; no code was executed
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/NotebookVerification'}
+        default: {$ref: '#/components/responses/ApiError'}
+  /api/datasets:
+    get:
+      tags: [Datasets]
+      operationId: listDatasets
+      summary: List datasets owned by the current user
+      description: Descending ID order. No pagination or server-side filters.
+      responses:
+        '200':
+          description: All owned datasets
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [datasets]
+                properties:
+                  datasets:
+                    type: array
+                    items: {$ref: '#/components/schemas/DatasetMetadata'}
+        default: {$ref: '#/components/responses/ApiError'}
+    post:
+      tags: [Datasets]
+      operationId: uploadDataset
+      summary: Upload a CSV as a new dataset
+      description: |
+        UTF-8 (optional BOM), .csv filename, header row, at most 200 columns.
+        Entire multipart request must fit within 5 MiB, including multipart overhead.
+        CSV upload does not explicitly impose the JSON API's 100,000-row cap.
+        MySQL requires the private local MySQL server; no connection details accepted.
+      security:
+        - sessionCookie: []
+          csrfToken: []
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              required: [file]
+              properties:
+                file: {type: string, format: binary}
+                database_id: {$ref: '#/components/schemas/Database'}
+      responses:
+        '201':
+          description: Dataset created
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/IdResult'}
+              example: {id: 1}
+        default: {$ref: '#/components/responses/ApiError'}
+  /api/datasets/{dataset_id}:
+    parameters:
+      - $ref: '#/components/parameters/DatasetId'
+    get:
+      tags: [Datasets]
+      operationId: readDataset
+      summary: Read all saved dataset rows
+      description: Returns saved data, never the web editor's working copy. No pagination.
+      responses:
+        '200':
+          description: Complete saved dataset
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/DatasetMetadata'
+                  - $ref: '#/components/schemas/TableOutput'
+              example:
+                id: 1
+                name: sales.csv
+                database_id: sqlite
+                columns: [region, amount]
+                rows: [[West, '120.50'], [East, '']]
+        default: {$ref: '#/components/responses/ApiError'}
+    put:
+      tags: [Datasets]
+      operationId: writeDataset
+      summary: Replace or append saved dataset rows
+      description: |
+        Columns must exactly match existing names and order in both modes.
+        Default mode is replace. Returns 409 if the web editor has a working copy.
+        Unknown top-level fields are ignored. Existing report snapshots are unchanged.
+        Concurrent writes have no version precondition or idempotency protection.
+      security:
+        - sessionCookie: []
+          csrfToken: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              allOf:
+                - $ref: '#/components/schemas/TableInput'
+                - type: object
+                  properties:
+                    mode: {type: string, enum: [replace, append], default: replace}
+            example: {columns: [region, amount], rows: [[West, 120.5]], mode: append}
+      responses:
+        '200':
+          description: Saved data updated
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [id, mode]
+                properties:
+                  id: {type: integer}
+                  mode: {type: string, enum: [replace, append]}
+        default: {$ref: '#/components/responses/ApiError'}
+  /api/datasets/{dataset_id}/prepare:
+    parameters:
+      - $ref: '#/components/parameters/DatasetId'
+    post:
+      tags: [Preparation]
+      operationId: prepareDataset
+      summary: Create a cleaned or resampled dataset without changing the source
+      description: |
+        Operations run in order: trim, fill blank cells, deduplicate, duplicate rows.
+        Uses the same database as the source. A source working copy causes 400.
+        Unknown request fields and unknown options cause 400.
+      security:
+        - sessionCookie: []
+          csrfToken: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [name]
+              properties:
+                name: {type: string, minLength: 1, maxLength: 200, description: Nonblank after trimming}
+                options: {$ref: '#/components/schemas/PreparationOptions'}
+            example:
+              name: Cleaned sales
+              options: {trim: true, deduplicate: true, fill_missing: unknown, seed: 42}
+      responses:
+        '201':
+          description: New dataset and quality summary
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [id, url, summary]
+                properties:
+                  id: {type: integer}
+                  url: {type: string, format: uri, description: Private browser URL}
+                  summary:
+                    type: object
+                    required: [before, after]
+                    properties:
+                      before: {$ref: '#/components/schemas/Quality'}
+                      after: {$ref: '#/components/schemas/Quality'}
+        default: {$ref: '#/components/responses/ApiError'}
+  /api/datasets/{dataset_id}/ml-prepare:
+    parameters:
+      - $ref: '#/components/parameters/DatasetId'
+    post:
+      tags: [Preparation]
+      operationId: prepareMlDatasets
+      summary: Create train, validation and test datasets
+      description: |
+        Random split, training-only fitted numeric transformations and categories,
+        optional training-only class oversampling. Does not train a model or return
+        tensors. Source is unchanged; output uses the same database. A source
+        working copy causes 400. See guide for cross-field rules and limitations.
+      security:
+        - sessionCookie: []
+          csrfToken: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [name]
+              properties:
+                name: {type: string, minLength: 1, maxLength: 180, description: Nonblank after trimming}
+                options: {$ref: '#/components/schemas/MlOptions'}
+            example:
+              name: Sales ML
+              options:
+                train_percent: 70
+                validation_percent: 15
+                seed: 42
+                numeric_columns: [amount]
+                imputation: median
+                scaling: standard
+      responses:
+        '201':
+          description: Three created datasets and learned parameters
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [datasets, summary]
+                properties:
+                  datasets:
+                    type: object
+                    required: [train, validation, test]
+                    properties:
+                      train: {$ref: '#/components/schemas/DatasetLink'}
+                      validation: {$ref: '#/components/schemas/DatasetLink'}
+                      test: {$ref: '#/components/schemas/DatasetLink'}
+                  summary: {$ref: '#/components/schemas/MlSummary'}
+        default: {$ref: '#/components/responses/ApiError'}
+  /api/ml/jobs:
+    post:
+      tags: [Machine learning]
+      operationId: createMlJob
+      summary: Queue a machine-learning job
+      description: |
+        Submit exactly the fields required by the selected operation. Training
+        needs target_column and feature_columns; prediction needs model_id;
+        evaluation needs model_id and target_column; clustering needs
+        feature_columns and n_clusters. Uses a snapshot of saved dataset rows.
+        Requires the local worker and its optional ML dependencies. Five active
+        jobs per account; see the guide for data and model limits.
+      security: [{sessionCookie: [], csrfToken: []}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [operation, dataset_id]
+              properties:
+                operation: {type: string, enum: [train_classifier, train_regressor, predict, evaluate, cluster]}
+                dataset_id: {type: integer, minimum: 1}
+                model_id: {type: integer, minimum: 1}
+                target_column: {type: string, minLength: 1}
+                feature_columns: {type: array, minItems: 1, maxItems: 20, uniqueItems: true, items: {type: string, minLength: 1, maxLength: 200}}
+                n_clusters: {type: integer, minimum: 2, maximum: 10}
+            example: {operation: train_classifier, dataset_id: 1, target_column: outcome, feature_columns: [amount, region]}
+      responses:
+        '202':
+          description: Queued job
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/MlJob'}
+        default: {$ref: '#/components/responses/ApiError'}
+  /api/ml/jobs/{job_id}:
+    parameters:
+      - {name: job_id, in: path, required: true, schema: {type: integer, minimum: 1}}
+    get:
+      tags: [Machine learning]
+      operationId: readMlJob
+      summary: Read an owned ML job
+      responses:
+        '200':
+          description: Job status, result or error
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/MlJob'}
+        default: {$ref: '#/components/responses/ApiError'}
+  /api/ml/models:
+    get:
+      tags: [Machine learning]
+      operationId: listMlModels
+      summary: List owned ML models
+      responses:
+        '200':
+          description: Models in descending ID order
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [models]
+                properties:
+                  models: {type: array, items: {$ref: '#/components/schemas/MlModel'}}
+        default: {$ref: '#/components/responses/ApiError'}
+  /api/ml/models/{model_id}:
+    parameters:
+      - {name: model_id, in: path, required: true, schema: {type: integer, minimum: 1}}
+    delete:
+      tags: [Machine learning]
+      operationId: deleteMlModel
+      summary: Delete an owned ML model
+      security: [{sessionCookie: [], csrfToken: []}]
+      responses:
+        '204': {description: Model deleted}
+        default: {$ref: '#/components/responses/ApiError'}
+  /api/reports:
+    get:
+      tags: [Reports]
+      operationId: listReports
+      summary: List owned snapshot reports
+      description: Descending ID order, no pagination. Does not include saved external report links.
+      responses:
+        '200':
+          description: All owned snapshot report metadata
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [reports]
+                properties:
+                  reports:
+                    type: array
+                    items:
+                      type: object
+                      required: [id, name, source_dataset_id, saved_sql, url]
+                      properties:
+                        id: {type: integer}
+                        name: {type: string}
+                        source_dataset_id: {type: integer, nullable: true}
+                        saved_sql: {type: string, nullable: true}
+                        url: {type: string, format: uri}
+        default: {$ref: '#/components/responses/ApiError'}
+    post:
+      tags: [Reports]
+      operationId: createReportFromData
+      summary: Create a snapshot report and a new source dataset from supplied rows
+      description: |
+        This is not SQL-based report creation or a chart/report-layout API.
+        Creates a new source dataset even if identical data already exists.
+        Saved SQL is SELECT * FROM data. Unknown top-level fields are ignored.
+        Dataset name is a sanitized report name plus .csv.
+      security:
+        - sessionCookie: []
+          csrfToken: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              allOf:
+                - $ref: '#/components/schemas/TableInput'
+                - type: object
+                  required: [name]
+                  properties:
+                    name: {type: string, minLength: 1, maxLength: 200, description: Nonblank after trimming}
+                    database_id: {$ref: '#/components/schemas/Database'}
+            example:
+              name: Regional sales
+              database_id: sqlite
+              columns: [region, amount]
+              rows: [[West, 120.5]]
+      responses:
+        '201':
+          description: Report and source dataset created
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [id, dataset_id, url]
+                properties:
+                  id: {type: integer, description: Report ID}
+                  dataset_id: {type: integer, description: Newly created source dataset ID}
+                  url: {type: string, format: uri, description: Private report browser URL}
+              example: {id: 1, dataset_id: 2, url: 'http://127.0.0.1:5000/reports/1'}
+        default: {$ref: '#/components/responses/ApiError'}
+  /api/reports/{report_id}:
+    parameters:
+      - $ref: '#/components/parameters/ReportId'
+    get:
+      tags: [Reports]
+      operationId: readReport
+      summary: Read all rows of an owned report snapshot
+      responses:
+        '200':
+          description: Saved snapshot; not a live query against the source
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ReportData'}
+        default: {$ref: '#/components/responses/ApiError'}
+    delete:
+      tags: [Reports]
+      operationId: deleteReport
+      summary: Delete a snapshot report, leaving its source dataset intact
+      description: Also invalidates its public report link. Repeated deletion returns 404.
+      security:
+        - sessionCookie: []
+          csrfToken: []
+      responses:
+        '204': {description: Report deleted; empty response body}
+        default: {$ref: '#/components/responses/ApiError'}
+  /api/reports/{report_id}/rows:
+    parameters:
+      - $ref: '#/components/parameters/ReportId'
+    post:
+      tags: [Reports]
+      operationId: appendReportRows
+      summary: Append rows to a report snapshot only
+      description: |
+        Columns must match existing names and order. The source dataset and saved
+        SQL are unchanged. Re-running report SQL in the web app replaces the
+        snapshot, including these appended rows. Unknown top-level fields ignored.
+      security:
+        - sessionCookie: []
+          csrfToken: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/TableInput'}
+      responses:
+        '200':
+          description: Snapshot updated
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [id, rows_added]
+                properties:
+                  id: {type: integer}
+                  rows_added: {type: integer, minimum: 0}
+              example: {id: 1, rows_added: 2}
+        default: {$ref: '#/components/responses/ApiError'}
+  /api/automation/configs:
+    get:
+      tags: [Automation]
+      operationId: listAutomationConfigs
+      summary: List configs owned by the current account
+      parameters:
+        - name: kind
+          in: query
+          required: false
+          schema: {type: string, enum: [trigger, job, workflow]}
+      responses:
+        '200':
+          description: Owned configs with their JSON definitions
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [configs]
+                properties:
+                  configs:
+                    type: array
+                    items: {$ref: '#/components/schemas/AutomationConfig'}
+        default: {$ref: '#/components/responses/ApiError'}
+    post:
+      tags: [Automation]
+      operationId: createAutomationConfig
+      summary: Validate and save an account-owned config
+      security:
+        - sessionCookie: []
+          csrfToken: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/AutomationConfigInput'}
+      responses:
+        '201':
+          description: Saved config
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/AutomationConfig'}
+        '409': {description: Same name and type already exist in this account}
+        default: {$ref: '#/components/responses/ApiError'}
+  /api/automation/configs/{config_id}:
+    parameters:
+      - name: config_id
+        in: path
+        required: true
+        schema: {type: integer, minimum: 1}
+    get:
+      tags: [Automation]
+      operationId: readAutomationConfig
+      summary: Read one config owned by the current account
+      responses:
+        '200':
+          description: Config definition
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/AutomationConfig'}
+        default: {$ref: '#/components/responses/ApiError'}
+    put:
+      tags: [Automation]
+      operationId: updateAutomationConfig
+      summary: Validate and replace one owned config
+      security:
+        - sessionCookie: []
+          csrfToken: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/AutomationConfigInput'}
+      responses:
+        '200':
+          description: Updated config
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/AutomationConfig'}
+        '409': {description: Same name and type already exist in this account}
+        default: {$ref: '#/components/responses/ApiError'}
+    delete:
+      tags: [Automation]
+      operationId: deleteAutomationConfig
+      summary: Delete one config owned by the current account
+      security:
+        - sessionCookie: []
+          csrfToken: []
+      responses:
+        '204': {description: Config deleted; empty response body}
+        default: {$ref: '#/components/responses/ApiError'}
+  /api/automation/drafts:
+    post:
+      tags: [Automation]
+      operationId: generateAutomationDraft
+      summary: Generate an unpersisted config draft using local Ollama
+      description: |
+        Prompt length is limited to 2,000 characters. Uses only the installed
+        local model and never downloads models. The returned draft is not saved
+        or executed; review it before creating a config. Model unavailability
+        returns 503. Trigger SQL is validated and stored, not executed.
+      security:
+        - sessionCookie: []
+          csrfToken: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [kind, prompt]
+              properties:
+                kind: {type: string, enum: [trigger, job, workflow]}
+                prompt: {type: string, minLength: 1, maxLength: 2000}
+      responses:
+        '200':
+          description: Draft requiring human review
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [kind, config, model, review_required]
+                properties:
+                  kind: {type: string, enum: [trigger, job, workflow]}
+                  config: {type: object}
+                  model: {type: string}
+                  review_required: {type: boolean, enum: [true]}
+        '503': {description: Local Ollama or configured model is unavailable}
+        default: {$ref: '#/components/responses/ApiError'}
+  /api/automation/workflows/{config_id}/runs:
+    parameters:
+      - name: config_id
+        in: path
+        required: true
+        schema: {type: integer, minimum: 1}
+    post:
+      tags: [Automation]
+      operationId: runWorkflow
+      summary: Queue a saved workflow config to run now
+      description: |
+        The run is executed by the worker process, not by this request. Inputs
+        must be filled-in text, numbers or booleans. Reusing request_key returns
+        the original run with status 200 instead of queuing another.
+      security:
+        - sessionCookie: []
+          csrfToken: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              properties:
+                inputs: {type: object}
+                request_key: {type: string, pattern: '^[A-Za-z0-9._:-]{1,128}$'}
+      responses:
+        '200':
+          description: The run already queued for this request_key
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/AutomationRun'}
+        '202':
+          description: Run queued
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/AutomationRun'}
+        '429': {description: The account already has 200 runs waiting}
+        default: {$ref: '#/components/responses/ApiError'}
+  /api/automation/runs:
+    get:
+      tags: [Automation]
+      operationId: listAutomationRuns
+      summary: List this account's runs, newest first
+      parameters:
+        - name: status
+          in: query
+          required: false
+          schema: {type: string, enum: [queued, running, pausing, paused, stopping, succeeded, failed, cancelled]}
+        - name: limit
+          in: query
+          required: false
+          schema: {type: integer, minimum: 1, maximum: 200, default: 50}
+      responses:
+        '200':
+          description: Runs without inputs, steps or outputs
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [runs]
+                properties:
+                  runs:
+                    type: array
+                    items: {$ref: '#/components/schemas/AutomationRun'}
+        default: {$ref: '#/components/responses/ApiError'}
+  /api/automation/runs/{run_id}:
+    parameters:
+      - {name: run_id, in: path, required: true, schema: {type: integer, minimum: 1}}
+    get:
+      tags: [Automation]
+      operationId: readAutomationRun
+      summary: Read one run with its inputs, steps and outputs
+      responses:
+        '200':
+          description: Run detail
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/AutomationRunDetail'}
+        default: {$ref: '#/components/responses/ApiError'}
+  /api/automation/runs/{run_id}/cancel:
+    parameters:
+      - {name: run_id, in: path, required: true, schema: {type: integer, minimum: 1}}
+    post:
+      tags: [Automation]
+      operationId: cancelAutomationRun
+      summary: Cancel a run that is still waiting
+      security:
+        - sessionCookie: []
+          csrfToken: []
+      responses:
+        '200':
+          description: Cancelled run
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/AutomationRun'}
+        '409': {description: The run is neither queued nor paused}
+        default: {$ref: '#/components/responses/ApiError'}
+  /api/automation/runs/{run_id}/retry:
+    parameters:
+      - {name: run_id, in: path, required: true, schema: {type: integer, minimum: 1}}
+    post:
+      tags: [Automation]
+      operationId: retryAutomationRun
+      summary: Queue a failed or cancelled run again with the same inputs
+      description: Uses the workflow config as currently saved.
+      security:
+        - sessionCookie: []
+          csrfToken: []
+      responses:
+        '202':
+          description: New queued run
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/AutomationRun'}
+        '409': {description: The run is not failed or cancelled, or its workflow was deleted}
+        default: {$ref: '#/components/responses/ApiError'}
+  /api/automation/runs/{run_id}/{action}:
+    parameters:
+      - {name: run_id, in: path, required: true, schema: {type: integer, minimum: 1}}
+      - {name: action, in: path, required: true, schema: {type: string, enum: [pause, resume, stop]}}
+    post:
+      tags: [Automation]
+      operationId: controlAutomationRun
+      summary: Pause, resume, or stop a workflow run
+      description: Active requests take effect before the next step. Only paused runs can resume.
+      security:
+        - sessionCookie: []
+          csrfToken: []
+      responses:
+        '200':
+          description: Updated run
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/AutomationRun'}
+        '409': {description: Action is invalid for the current state}
+        default: {$ref: '#/components/responses/ApiError'}
+  /api/automation/configs/{config_id}/disable:
+    parameters:
+      - {name: config_id, in: path, required: true, schema: {type: integer, minimum: 1}}
+    post:
+      tags: [Automation]
+      operationId: disableWorkflow
+      summary: Disable a workflow
+      security:
+        - sessionCookie: []
+          csrfToken: []
+      responses:
+        '200':
+          description: Disabled workflow config
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/AutomationConfig'}
+        default: {$ref: '#/components/responses/ApiError'}
+  /api/automation/configs/{config_id}/enable:
+    parameters:
+      - {name: config_id, in: path, required: true, schema: {type: integer, minimum: 1}}
+    post:
+      tags: [Automation]
+      operationId: enableWorkflow
+      summary: Enable a workflow
+      security:
+        - sessionCookie: []
+          csrfToken: []
+      responses:
+        '200':
+          description: Enabled workflow config
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/AutomationConfig'}
+        default: {$ref: '#/components/responses/ApiError'}
+  /api/automation/triggers:
+    get:
+      tags: [Automation]
+      operationId: listWorkflowTriggers
+      summary: List this account's workflow triggers
+      responses:
+        '200':
+          description: Triggers; webhook secrets are never listed
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [triggers]
+                properties:
+                  triggers:
+                    type: array
+                    items: {$ref: '#/components/schemas/WorkflowTrigger'}
+        default: {$ref: '#/components/responses/ApiError'}
+    post:
+      tags: [Automation]
+      operationId: createWorkflowTrigger
+      summary: Save a schedule, event or webhook trigger for a saved workflow
+      description: |
+        A webhook trigger's response also contains webhook_secret. It is shown
+        only in this response.
+      security:
+        - sessionCookie: []
+          csrfToken: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/WorkflowTriggerInput'}
+      responses:
+        '201':
+          description: Saved trigger
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/WorkflowTrigger'}
+        '409': {description: A trigger with this name already exists in this account}
+        default: {$ref: '#/components/responses/ApiError'}
+  /api/automation/triggers/{trigger_id}:
+    parameters:
+      - {name: trigger_id, in: path, required: true, schema: {type: integer, minimum: 1}}
+    get:
+      tags: [Automation]
+      operationId: readWorkflowTrigger
+      summary: Read one owned trigger
+      responses:
+        '200':
+          description: Trigger
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/WorkflowTrigger'}
+        default: {$ref: '#/components/responses/ApiError'}
+    put:
+      tags: [Automation]
+      operationId: updateWorkflowTrigger
+      summary: Replace one owned trigger; its type cannot change
+      security:
+        - sessionCookie: []
+          csrfToken: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/WorkflowTriggerInput'}
+      responses:
+        '200':
+          description: Updated trigger
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/WorkflowTrigger'}
+        '409': {description: A trigger with this name already exists in this account}
+        default: {$ref: '#/components/responses/ApiError'}
+    delete:
+      tags: [Automation]
+      operationId: deleteWorkflowTrigger
+      summary: Delete one owned trigger
+      security:
+        - sessionCookie: []
+          csrfToken: []
+      responses:
+        '204': {description: Trigger deleted; empty response body}
+        default: {$ref: '#/components/responses/ApiError'}
+  /api/automation/triggers/{trigger_id}/{action}:
+    parameters:
+      - {name: trigger_id, in: path, required: true, schema: {type: integer, minimum: 1}}
+      - {name: action, in: path, required: true, schema: {type: string, enum: [pause, resume]}}
+    post:
+      tags: [Automation]
+      operationId: toggleWorkflowTrigger
+      summary: Switch a trigger off (pause) or on (resume)
+      description: Resuming a one-time trigger whose time has passed returns 400.
+      security:
+        - sessionCookie: []
+          csrfToken: []
+      responses:
+        '200':
+          description: Updated trigger
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/WorkflowTrigger'}
+        default: {$ref: '#/components/responses/ApiError'}
+  /api/automation/events:
+    get:
+      tags: [Automation]
+      operationId: listAutomationEvents
+      summary: List this account's recent events, newest first
+      parameters:
+        - name: limit
+          in: query
+          required: false
+          schema: {type: integer, minimum: 1, maximum: 200, default: 50}
+      responses:
+        '200':
+          description: Events kept for 30 days
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [events]
+                properties:
+                  events:
+                    type: array
+                    items: {$ref: '#/components/schemas/AutomationEvent'}
+        default: {$ref: '#/components/responses/ApiError'}
+    post:
+      tags: [Automation]
+      operationId: publishAutomationEvent
+      summary: Publish a custom event that can start event triggers
+      security:
+        - sessionCookie: []
+          csrfToken: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [event_type]
+              properties:
+                event_type: {type: string, pattern: '^custom\.[a-z0-9][a-z0-9_.-]{0,62}$'}
+                payload: {type: object, description: At most 64 KB of JSON}
+                event_id: {type: string, pattern: '^[A-Za-z0-9._:-]{1,128}$'}
+      responses:
+        '200':
+          description: This event_id was already published; nothing was started
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/EventResult'}
+        '202':
+          description: Event recorded
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/EventResult'}
+        default: {$ref: '#/components/responses/ApiError'}
+  /api/automation/webhooks/{token}:
+    parameters:
+      - {name: token, in: path, required: true, schema: {type: string}}
+      - name: X-Cliosight-Timestamp
+        in: header
+        required: true
+        schema: {type: string}
+        description: Unix time in seconds; rejected when more than 5 minutes off
+      - name: X-Cliosight-Event-Id
+        in: header
+        required: true
+        schema: {type: string, pattern: '^[A-Za-z0-9._:-]{1,128}$'}
+      - name: X-Cliosight-Signature
+        in: header
+        required: true
+        schema: {type: string}
+        description: sha256= followed by the hex HMAC-SHA256 of timestamp + "." + body
+    post:
+      tags: [Automation]
+      operationId: receiveWebhook
+      summary: Start a webhook trigger's workflow from another system
+      description: |
+        No session or CSRF token; the request is checked by its signature. The
+        body is a JSON object of at most 64 KB. A repeated event ID returns 200
+        and starts nothing. There is no rate limiting.
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {type: object}
+      responses:
+        '200': {description: Duplicate event ID; nothing was started}
+        '202':
+          description: Event accepted
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [accepted, duplicate, runs_queued]
+                properties:
+                  accepted: {type: boolean}
+                  duplicate: {type: boolean}
+                  runs_queued: {type: integer, minimum: 0}
+        '401': {description: Missing, wrong or expired signature}
+        '409': {description: The trigger is paused}
+        default: {$ref: '#/components/responses/ApiError'}
+  /api/reports/{id}/summary:
+    parameters:
+      - {name: id, in: path, required: true, schema: {type: integer, minimum: 1}}
+    post:
+      tags: [AI summaries]
+      operationId: summarizeReport
+      summary: Write one AI summary of a report
+      description: |
+        Answers directly; allow up to 3 minutes. The local model is given
+        statistics for every row and, when columns are named, the first rows of
+        those columns (up to 50). The output is not fact-checked.
+      security:
+        - sessionCookie: []
+          csrfToken: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/SummaryInput'}
+      responses:
+        '200':
+          description: The summary and the statistics the model was given
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/TableSummary'}
+        '503': {description: Local Ollama or the configured model is unavailable}
+        default: {$ref: '#/components/responses/ApiError'}
+  /api/datasets/{id}/summary:
+    parameters:
+      - {name: id, in: path, required: true, schema: {type: integer, minimum: 1}}
+    post:
+      tags: [AI summaries]
+      operationId: summarizeDataset
+      summary: Write one AI summary of a dataset's saved rows
+      description: |
+        Answers directly; allow up to 3 minutes. The local model is given
+        statistics for every row and, when columns are named, the first rows of
+        those columns (up to 50). The output is not fact-checked.
+      security:
+        - sessionCookie: []
+          csrfToken: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/SummaryInput'}
+      responses:
+        '200':
+          description: The summary and the statistics the model was given
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/TableSummary'}
+        '503': {description: Local Ollama or the configured model is unavailable}
+        default: {$ref: '#/components/responses/ApiError'}
+  /api/reports/{id}/summary-email:
+    parameters:
+      - {name: id, in: path, required: true, schema: {type: integer, minimum: 1}}
+    post:
+      tags: [AI summaries]
+      operationId: emailReportSummary
+      summary: Summarize a report and send it through the local mail server
+      security:
+        - sessionCookie: []
+          csrfToken: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              allOf:
+                - {$ref: '#/components/schemas/SummaryInput'}
+                - type: object
+                  required: [to]
+                  properties:
+                    to: {type: array, minItems: 1, maxItems: 10, items: {type: string, format: email}}
+                    subject: {type: string, maxLength: 200}
+      responses:
+        '200': {description: Summary and SMTP delivery result}
+        '502': {description: The local mail server rejected or could not deliver the message}
+        default: {$ref: '#/components/responses/ApiError'}
+  /api/datasets/{id}/summary-email:
+    parameters:
+      - {name: id, in: path, required: true, schema: {type: integer, minimum: 1}}
+    post:
+      tags: [AI summaries]
+      operationId: emailDatasetSummary
+      summary: Summarize a dataset and send it through the local mail server
+      security:
+        - sessionCookie: []
+          csrfToken: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              allOf:
+                - {$ref: '#/components/schemas/SummaryInput'}
+                - type: object
+                  required: [to]
+                  properties:
+                    to: {type: array, minItems: 1, maxItems: 10, items: {type: string, format: email}}
+                    subject: {type: string, maxLength: 200}
+      responses:
+        '200': {description: Summary and SMTP delivery result}
+        '502': {description: The local mail server rejected or could not deliver the message}
+        default: {$ref: '#/components/responses/ApiError'}
+  /api/tables/summary-email:
+    post:
+      tags: [AI summaries]
+      operationId: emailTableSummary
+      summary: Summarize a supplied table and send it through the local mail server
+      security:
+        - sessionCookie: []
+          csrfToken: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              allOf:
+                - {$ref: '#/components/schemas/TableSummaryInput'}
+                - type: object
+                  required: [to]
+                  properties:
+                    to: {type: array, minItems: 1, maxItems: 10, items: {type: string, format: email}}
+                    subject: {type: string, maxLength: 200}
+      responses:
+        '200': {description: Summary and SMTP delivery result}
+        '502': {description: The local mail server rejected or could not deliver the message}
+        default: {$ref: '#/components/responses/ApiError'}
+  /api/tables/summary:
+    post:
+      tags: [AI summaries]
+      operationId: summarizeTable
+      summary: Write one AI summary of a table sent in the request
+      description: |
+        Answers directly; allow up to 3 minutes. The local model is given
+        statistics for every row and, when columns are named, the first rows of
+        those columns (up to 50). The output is not fact-checked.
+      security:
+        - sessionCookie: []
+          csrfToken: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/TableSummaryInput'}
+      responses:
+        '200':
+          description: The summary and the statistics the model was given
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/TableSummary'}
+        '503': {description: Local Ollama or the configured model is unavailable}
+        default: {$ref: '#/components/responses/ApiError'}
+  /api/reports/{id}/row-summaries:
+    parameters:
+      - {name: id, in: path, required: true, schema: {type: integer, minimum: 1}}
+    post:
+      tags: [AI summaries]
+      operationId: summarizeReportRows
+      summary: Queue an AI summary for each row of a report
+      description: |
+        The request takes its own copy of the rows and is written by the worker
+        process, one model call per row, at most 100 rows. Follow it with
+        GET /api/row-summaries/{request_id}.
+      security:
+        - sessionCookie: []
+          csrfToken: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/RowSummaryInput'}
+      responses:
+        '202':
+          description: Request queued
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/RowSummaryRequest'}
+        '429': {description: Five row-summary requests are already in progress for this account}
+        '503': {description: Local Ollama or the configured model is unavailable}
+        default: {$ref: '#/components/responses/ApiError'}
+  /api/datasets/{id}/row-summaries:
+    parameters:
+      - {name: id, in: path, required: true, schema: {type: integer, minimum: 1}}
+    post:
+      tags: [AI summaries]
+      operationId: summarizeDatasetRows
+      summary: Queue an AI summary for each row of a dataset's saved rows
+      description: |
+        The request takes its own copy of the rows and is written by the worker
+        process, one model call per row, at most 100 rows. Follow it with
+        GET /api/row-summaries/{request_id}.
+      security:
+        - sessionCookie: []
+          csrfToken: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/RowSummaryInput'}
+      responses:
+        '202':
+          description: Request queued
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/RowSummaryRequest'}
+        '429': {description: Five row-summary requests are already in progress for this account}
+        '503': {description: Local Ollama or the configured model is unavailable}
+        default: {$ref: '#/components/responses/ApiError'}
+  /api/tables/row-summaries:
+    post:
+      tags: [AI summaries]
+      operationId: summarizeTableRows
+      summary: Queue an AI summary for each row of a table sent in the request
+      description: |
+        The request takes its own copy of the rows and is written by the worker
+        process, one model call per row, at most 100 rows. Follow it with
+        GET /api/row-summaries/{request_id}.
+      security:
+        - sessionCookie: []
+          csrfToken: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/TableRowSummaryInput'}
+      responses:
+        '202':
+          description: Request queued
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/RowSummaryRequest'}
+        '429': {description: Five row-summary requests are already in progress for this account}
+        '503': {description: Local Ollama or the configured model is unavailable}
+        default: {$ref: '#/components/responses/ApiError'}
+  /api/row-summaries:
+    get:
+      tags: [AI summaries]
+      operationId: listRowSummaryRequests
+      summary: List this account's row-summary requests, newest first
+      parameters:
+        - name: limit
+          in: query
+          required: false
+          schema: {type: integer, minimum: 1, maximum: 200, default: 50}
+      responses:
+        '200':
+          description: Requests without their rows; kept for 7 days after finishing
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [requests]
+                properties:
+                  requests:
+                    type: array
+                    items: {$ref: '#/components/schemas/RowSummaryRequest'}
+        default: {$ref: '#/components/responses/ApiError'}
+  /api/row-summaries/{request_id}:
+    parameters:
+      - {name: request_id, in: path, required: true, schema: {type: integer, minimum: 1}}
+    get:
+      tags: [AI summaries]
+      operationId: readRowSummaryRequest
+      summary: Read status and progress; the finished rows once every row has been attempted
+      responses:
+        '200':
+          description: Request, with columns and rows when finished
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/RowSummaryResult'}
+        default: {$ref: '#/components/responses/ApiError'}
+  /api/row-summaries/{request_id}/cancel:
+    parameters:
+      - {name: request_id, in: path, required: true, schema: {type: integer, minimum: 1}}
+    post:
+      tags: [AI summaries]
+      operationId: cancelRowSummaryRequest
+      summary: Stop a request that is waiting or part-way through
+      security:
+        - sessionCookie: []
+          csrfToken: []
+      responses:
+        '200':
+          description: Cancelled request
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/RowSummaryRequest'}
+        '409': {description: The request has already finished}
+        default: {$ref: '#/components/responses/ApiError'}
+  /api/row-summaries/{request_id}/email:
+    parameters:
+      - {name: request_id, in: path, required: true, schema: {type: integer, minimum: 1}}
+    post:
+      tags: [AI summaries]
+      operationId: emailRowSummaryRequest
+      summary: Email a finished row-summary request with a preview and CSV attachment
+      security:
+        - sessionCookie: []
+          csrfToken: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [to]
+              properties:
+                to: {type: array, minItems: 1, maxItems: 10, items: {type: string, format: email}}
+                subject: {type: string, maxLength: 200}
+                preview_rows: {type: integer, minimum: 1, maximum: 10, default: 5}
+      responses:
+        '200': {description: SMTP delivery result and row-summary request ID}
+        '409': {description: The request has not finished successfully}
+        '502': {description: The local mail server rejected or could not deliver the message}
+        default: {$ref: '#/components/responses/ApiError'}
+  /api/public/reports/{token}:
+    parameters:
+      - name: token
+        in: path
+        required: true
+        schema: {type: string}
+        description: Opaque token from a public report URL created in the web app
+    get:
+      tags: [Reports]
+      operationId: readPublicReport
+      summary: Read a shared report snapshot without signing in
+      description: |
+        A valid token grants access to the full snapshot, not just its browser
+        preview. Independent of allow_public_sql. Revoked or invalid tokens return
+        404. Treat the URL as a bearer secret; do not log or publish it accidentally.
+      security: []
+      responses:
+        '200':
+          description: Complete shared report snapshot
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ReportData'}
+        default: {$ref: '#/components/responses/ApiError'}
+components:
+  requestBodies:
+    NotebookUpload:
+      required: true
+      description: Python Jupyter v4, 5 MiB maximum. No attachments. Outputs and extra metadata are removed.
+      content:
+        multipart/form-data:
+          schema:
+            type: object
+            required: [file]
+            properties:
+              file: {type: string, format: binary}
+  securitySchemes:
+    sessionCookie:
+      type: apiKey
+      in: cookie
+      name: session
+      description: Flask session cookie obtained through /api/session and /login
+    csrfToken:
+      type: apiKey
+      in: header
+      name: X-CSRF-Token
+      description: |
+        Required on all mutations, including login/register/logout. Alternatively
+        Browser submissions can supply csrf_token as a request field.
+        CSRF token must belong to the supplied session cookie.
+  parameters:
+    DatasetId:
+      name: dataset_id
+      in: path
+      required: true
+      schema: {type: integer, minimum: 1}
+    ReportId:
+      name: report_id
+      in: path
+      required: true
+      schema: {type: integer, minimum: 1}
+  responses:
+    AuthHtml:
+      description: HTML authentication page; inspect flash messages, not JSON
+      content:
+        text/html:
+          schema: {type: string}
+    HtmlBadRequest:
+      description: HTML error page for an invalid CSRF token
+      content:
+        text/html:
+          schema: {type: string}
+    ApiError:
+      description: |
+        400 validation/CSRF/malformed JSON, 401 missing authentication, 404 missing
+        or unowned resource, 409 dataset working-copy conflict, duplicate automation
+        config or trigger name, or a run/trigger in the wrong state, 413 request too
+        large, 415 wrong JSON content type, 429 a limit was reached (too many
+        requests or bytes, failed sign-ins, or too many runs or row-summary
+        requests waiting), 503 local MySQL, Ollama or stored ML model unavailable.
+        Rate-limit 429 responses may include Retry-After in seconds.
+        CSRF runs before authentication; an unauthenticated mutation without a
+        valid token can return 400 instead of 401. HTTP errors under /api return
+        JSON. Unexpected server exceptions in normal server mode return generic
+        JSON status 500; their internal exception detail is not exposed.
+        No stable error codes, request IDs, retry headers or rate-limit contract.
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [error]
+            properties:
+              error: {type: string}
+          example: {error: Authentication required.}
+  schemas:
+    MlJob:
+      type: object
+      required: [id, operation, status, result, error, created_at, started_at, finished_at]
+      properties:
+        id: {type: integer}
+        operation: {type: string, enum: [train_classifier, train_regressor, predict, evaluate, cluster]}
+        status: {type: string, enum: [queued, running, succeeded, failed]}
+        result:
+          type: object
+          nullable: true
+          description: Training model_id and metadata, predictions, evaluation metrics, or cluster labels and inertia.
+        error: {type: string, nullable: true}
+        created_at: {type: string, format: date-time}
+        started_at: {type: string, format: date-time, nullable: true}
+        finished_at: {type: string, format: date-time, nullable: true}
+    MlModel:
+      type: object
+      required: [id, kind, features, target, created_at]
+      properties:
+        id: {type: integer}
+        kind: {type: string, enum: [classifier, regressor]}
+        features: {type: array, items: {type: string}}
+        target: {type: string}
+        created_at: {type: string, format: date-time}
+    AiModelConfig:
+      type: object
+      additionalProperties: false
+      required: [provider, primary_model, reviewer_model, automation_model]
+      properties:
+        provider: {type: string, enum: [ollama]}
+        primary_model: {type: string, minLength: 1, maxLength: 100, pattern: '^\S(?:[\s\S]*\S)?$'}
+        reviewer_model: {type: string, minLength: 1, maxLength: 100, pattern: '^\S(?:[\s\S]*\S)?$'}
+        automation_model: {type: string, minLength: 1, maxLength: 100, pattern: '^\S(?:[\s\S]*\S)?$'}
+    AccountBackup:
+      type: object
+      required: [id, created_at, size_bytes, sha256]
+      properties:
+        id: {type: string, pattern: '^[0-9a-f]{32}$'}
+        created_at: {type: string, format: date-time}
+        size_bytes: {type: integer, minimum: 1}
+        sha256: {type: string, pattern: '^[0-9a-f]{64}$'}
+    AccountBackupVerification:
+      type: object
+      required: [valid, complete, scope, coverage, restore_supported, restore_performed]
+      properties:
+        valid: {type: boolean}
+        complete: {type: boolean, description: Complete only for the explicit archive scope}
+        scope: {type: string, enum: [registered_account_database_data, account]}
+        coverage:
+          type: object
+          additionalProperties:
+            type: string
+            enum: [included, included_as_csv, not_included]
+        restore_supported: {type: boolean}
+        restore_performed: {type: boolean}
+    NotebookInfo:
+    NotebookInfo:
+      type: object
+      required: [id, name, size_bytes]
+      properties:
+        id: {type: integer}
+        name: {type: string}
+        size_bytes: {type: integer}
+        updated_at: {type: string, description: UTC modification time included in listings}
+    NotebookVerification:
+      type: object
+      required: [id, name, valid, checked_cells, syntax_errors, policy_violations, scope, policy, execution_performed]
+      properties:
+        id: {type: integer}
+        name: {type: string}
+        valid: {type: boolean, description: True only when every Python code cell compiles without policy findings}
+        checked_cells: {type: integer}
+        syntax_errors:
+          type: array
+          items:
+            type: object
+            required: [cell, line, column, message]
+            properties:
+              cell: {type: integer, description: One-based notebook cell number}
+              line: {type: integer, nullable: true, description: One-based source line}
+              column: {type: integer, nullable: true, description: One-based source column}
+              message: {type: string}
+        policy_violations:
+          type: array
+          items:
+            type: object
+            required: [cell, line, rule, message]
+            properties:
+              cell: {type: integer, description: One-based notebook cell number}
+              line: {type: integer, description: One-based source line}
+              rule: {type: string, enum: [approved_imports, explicit_imports, blocked_api]}
+              message: {type: string}
+        scope: {type: string, enum: [python_syntax_and_approved_api_policy]}
+        policy: {type: string, enum: [cliosight-python-static-v1]}
+        execution_performed: {type: boolean, enum: [false]}
+    Credentials:
+      type: object
+      required: [username, password]
+      properties:
+        username: {type: string}
+        password: {type: string, format: password}
+        csrf_token: {type: string, description: Alternative to the X-CSRF-Token header}
+    Database:
+      type: string
+      enum: [sqlite, mysql]
+      default: sqlite
+    IdResult:
+      type: object
+      required: [id]
+      properties:
+        id: {type: integer}
+    DatasetMetadata:
+      type: object
+      required: [id, name, database_id]
+      properties:
+        id: {type: integer}
+        name: {type: string}
+        database_id: {$ref: '#/components/schemas/Database'}
+    DatasetLink:
+      type: object
+      required: [id, url]
+      properties:
+        id: {type: integer}
+        url: {type: string, format: uri}
+    Columns:
+      type: array
+      minItems: 1
+      maxItems: 200
+      description: |
+        Nonblank names without NUL, unique ignoring case. SQLite header lengths
+        are not otherwise capped. MySQL additionally limits names to 64 characters
+        and reserves __cliosight_row_id. Matching existing columns is case-sensitive.
+      items: {type: string, minLength: 1}
+    TableInput:
+      type: object
+      required: [columns, rows]
+      description: |
+        Every row must match the column count. Finite numbers only. Serialized CSV
+        must fit within 5 MiB, and the incoming HTTP request separately has that
+        limit. Scalars become text; null becomes an empty CSV field. Original
+        numeric/boolean/null types are not preserved. Headers are validated after
+        CSV serialization. Empty row arrays are allowed.
+      properties:
+        columns: {$ref: '#/components/schemas/Columns'}
+        rows:
+          type: array
+          maxItems: 100000
+          items:
+            type: array
+            items:
+              anyOf:
+                - {type: string, nullable: true}
+                - {type: number}
+                - {type: boolean}
+    TableOutput:
+      type: object
+      required: [columns, rows]
+      properties:
+        columns: {$ref: '#/components/schemas/Columns'}
+        rows:
+          type: array
+          items:
+            type: array
+            items: {type: string}
+    ReportData:
+      allOf:
+        - $ref: '#/components/schemas/TableOutput'
+        - type: object
+          required: [id, name]
+          properties:
+            id: {type: integer}
+            name: {type: string}
+    AutomationConfigInput:
+      type: object
+      additionalProperties: false
+      required: [kind, name, config]
+      properties:
+        kind: {type: string, enum: [trigger, job, workflow]}
+        name: {type: string, minLength: 1, maxLength: 200}
+        config:
+          type: object
+          description: Validated against the schema for the selected kind
+    AutomationConfig:
+      allOf:
+        - $ref: '#/components/schemas/AutomationConfigInput'
+        - type: object
+          required: [id, enabled, created_at, updated_at]
+          properties:
+            id: {type: integer}
+            enabled: {type: boolean}
+            created_at: {type: string}
+            updated_at: {type: string}
+    WorkflowTriggerInput:
+      type: object
+      additionalProperties: false
+      required: [name, workflow_config_id, definition]
+      properties:
+        name: {type: string, minLength: 1, maxLength: 200}
+        workflow_config_id: {type: integer, description: ID of a saved workflow config}
+        definition:
+          type: object
+          description: |
+            trigger_type is schedule, event or webhook. See api-guide.md for
+            the fields of each form. inputs must name exactly the workflow's inputs.
+    WorkflowTrigger:
+      allOf:
+        - $ref: '#/components/schemas/WorkflowTriggerInput'
+        - type: object
+          required: [id, kind, workflow_name, workflow_enabled, enabled, next_run_at, created_at, updated_at]
+          properties:
+            id: {type: integer}
+            kind: {type: string, enum: [schedule, event, webhook]}
+            workflow_name: {type: string}
+            workflow_enabled: {type: boolean}
+            enabled: {type: boolean}
+            next_run_at: {type: string, format: date-time, nullable: true, description: Schedules only; UTC}
+            webhook_url: {type: string, format: uri, description: Webhook triggers only}
+            webhook_secret: {type: string, description: Only in the response that creates a webhook trigger}
+            created_at: {type: string, format: date-time}
+            updated_at: {type: string, format: date-time}
+    AutomationRun:
+      type: object
+      required: [id, workflow_name, started_by, status, queued_at]
+      properties:
+        id: {type: integer}
+        workflow_config_id: {type: integer, nullable: true}
+        workflow_name: {type: string}
+        trigger_id: {type: integer, nullable: true}
+        started_by: {type: string, enum: [manual, schedule, event, webhook, retry]}
+        event_id: {type: integer, nullable: true}
+        status: {type: string, enum: [queued, running, pausing, paused, stopping, succeeded, failed, cancelled]}
+        error: {type: string, nullable: true}
+        queued_at: {type: string, format: date-time}
+        started_at: {type: string, format: date-time, nullable: true}
+        finished_at: {type: string, format: date-time, nullable: true}
+    AutomationRunDetail:
+      allOf:
+        - $ref: '#/components/schemas/AutomationRun'
+        - type: object
+          properties:
+            inputs: {type: object}
+            outputs: {type: object, nullable: true}
+            steps:
+              type: array
+              nullable: true
+              items:
+                type: object
+                properties:
+                  code: {type: string}
+                  status: {type: string, enum: [pending, running, succeeded, failed, skipped]}
+                  attempts: {type: integer}
+                  error: {type: string, nullable: true}
+                  started_at: {type: string, nullable: true}
+                  finished_at: {type: string, nullable: true}
+    AutomationEvent:
+      type: object
+      required: [id, event_type, source, payload, runs_queued, created_at]
+      properties:
+        id: {type: integer}
+        event_type: {type: string}
+        source: {type: string, enum: [app, workflow, api, webhook, email]}
+        payload: {type: object}
+        runs_queued: {type: integer, minimum: 0}
+        created_at: {type: string, format: date-time}
+    EventResult:
+      type: object
+      required: [event_id, duplicate, runs_queued]
+      properties:
+        event_id: {type: integer, nullable: true}
+        duplicate: {type: boolean}
+        runs_queued: {type: integer, minimum: 0}
+    SummaryInput:
+      type: object
+      additionalProperties: false
+      properties:
+        instructions:
+          type: string
+          minLength: 1
+          maxLength: 1000
+          description: How to summarize, in plain words. It cannot override the built-in rules.
+        columns:
+          type: array
+          maxItems: 20
+          uniqueItems: true
+          items: {type: string}
+          description: Columns the model may read. Without it, a table of up to 30 columns is used.
+    TableSummaryInput:
+      allOf:
+        - $ref: '#/components/schemas/SummaryInput'
+        - type: object
+          required: [table]
+          properties:
+            table: {$ref: '#/components/schemas/TableInput'}
+    RowSummaryInput:
+      allOf:
+        - $ref: '#/components/schemas/SummaryInput'
+        - type: object
+          properties:
+            summary_column: {type: string, minLength: 1, maxLength: 64, default: row_summary, description: Must not match an existing column}
+            limit: {type: integer, minimum: 1, maximum: 100, description: Summarize only the first rows. Required when the table has more than 100 rows.}
+            save_as:
+              type: object
+              additionalProperties: false
+              required: [kind, name]
+              description: Also save the result as a new report or dataset; the source is never changed.
+              properties:
+                kind: {type: string, enum: [report, dataset]}
+                name: {type: string, minLength: 1, maxLength: 200}
+    TableRowSummaryInput:
+      allOf:
+        - $ref: '#/components/schemas/RowSummaryInput'
+        - type: object
+          required: [table]
+          properties:
+            table: {$ref: '#/components/schemas/TableInput'}
+    SummarySource:
+      type: object
+      required: [kind, id, name]
+      properties:
+        kind: {type: string, enum: [report, dataset, table]}
+        id: {type: integer, nullable: true, description: Null for a table sent in the request}
+        name: {type: string}
+    TableSummary:
+      type: object
+      required: [summary, model, review_required, source, rows, columns, rows_read, statistics]
+      properties:
+        summary: {type: string, maxLength: 4000}
+        model: {type: string}
+        review_required: {type: boolean, enum: [true]}
+        source: {$ref: '#/components/schemas/SummarySource'}
+        rows: {type: integer, minimum: 1, description: Rows in the table}
+        columns: {type: array, items: {type: string}, description: Columns the model was given}
+        rows_read: {type: integer, minimum: 0, maximum: 50, description: Rows sent to the model; 0 means statistics only}
+        statistics: {type: object, description: The facts given to the model, for checking the summary}
+    RowSummaryRequest:
+      type: object
+      required: [id, status, source, summary_column, rows_total, rows_done, rows_failed, failed_rows, review_required, created_at]
+      properties:
+        id: {type: integer}
+        status: {type: string, enum: [queued, running, succeeded, failed, cancelled]}
+        source: {$ref: '#/components/schemas/SummarySource'}
+        summary_column: {type: string}
+        rows_total: {type: integer, minimum: 1, maximum: 100}
+        rows_done: {type: integer, minimum: 0}
+        rows_failed: {type: integer, minimum: 0}
+        failed_rows: {type: array, items: {type: integer}, description: 1-based numbers of rows the model could not summarize}
+        model: {type: string, nullable: true}
+        review_required: {type: boolean, enum: [true]}
+        error: {type: string, nullable: true}
+        saved: {type: object, nullable: true, description: The report or dataset created by save_as}
+        created_at: {type: string, format: date-time}
+        started_at: {type: string, format: date-time, nullable: true}
+        finished_at: {type: string, format: date-time, nullable: true}
+    RowSummaryResult:
+      allOf:
+        - $ref: '#/components/schemas/RowSummaryRequest'
+        - type: object
+          description: columns and rows are present once every row has been attempted.
+          properties:
+            columns: {type: array, items: {type: string}}
+            rows:
+              type: array
+              items:
+                type: array
+                items: {type: string}
+    Quality:
+      type: object
+      required: [rows, duplicate_rows, missing_by_column]
+      properties:
+        rows: {type: integer, minimum: 0}
+        duplicate_rows: {type: integer, minimum: 0}
+        missing_by_column:
+          type: object
+          description: Number of blank or whitespace-only cells, keyed by column
+          additionalProperties: {type: integer, minimum: 0}
+    PreparationOptions:
+      type: object
+      additionalProperties: false
+      properties:
+        trim: {type: boolean, default: false}
+        deduplicate: {type: boolean, default: false}
+        fill_missing: {type: string, nullable: true, default: null, description: Null disables filling; otherwise must be nonblank}
+        duplicate_rows: {type: integer, minimum: 0, maximum: 100000, default: 0}
+        seed: {type: integer, default: 0}
+    MlOptions:
+      type: object
+      additionalProperties: false
+      description: |
+        train_percent + validation_percent must be less than 100; remainder is test.
+        Each split must contain at least one row. Column arrays contain distinct
+        existing names; numeric/categorical/target columns must not overlap.
+        Numeric columns require imputation or scaling; either operation requires
+        numeric columns. Balance requires a target, nonblank labels, >=2 classes,
+        and every source class must occur in the training split.
+      properties:
+        train_percent: {type: integer, minimum: 1, maximum: 98, default: 70}
+        validation_percent: {type: integer, minimum: 1, maximum: 98, default: 15}
+        seed: {type: integer, default: 0}
+        numeric_columns:
+          type: array
+          uniqueItems: true
+          default: []
+          items: {type: string}
+        categorical_columns:
+          type: array
+          uniqueItems: true
+          default: []
+          items: {type: string}
+        imputation: {type: string, enum: [none, mean, median], default: none}
+        scaling: {type: string, enum: [none, standard, minmax], default: none}
+        target_column: {type: string, nullable: true, default: null}
+        balance: {type: boolean, default: false}
+    MlSummary:
+      type: object
+      required: [rows, numeric_parameters, categories]
+      properties:
+        rows:
+          type: object
+          required: [train, validation, test]
+          properties:
+            train: {type: integer, minimum: 1}
+            validation: {type: integer, minimum: 1}
+            test: {type: integer, minimum: 1}
+        numeric_parameters:
+          type: object
+          additionalProperties:
+            type: object
+            required: [impute_value, offset, scale]
+            properties:
+              impute_value: {type: number, nullable: true}
+              offset: {type: number}
+              scale: {type: number}
+        categories:
+          type: object
+          description: Sorted training categories per encoded source column; see guide for output naming
+          additionalProperties:
+            type: array
+            items: {type: string}

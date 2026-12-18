@@ -1,0 +1,12 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Opening JupyterLab</title>
+  {% if created %}
+  <script src="{{ url_for('static', filename='notebook-actions.js') }}" data-created></script>
+  {% endif %}
+  <meta http-equiv="refresh" content="0;url={{ lab_url }}">
+</head>
+<body><a href="{{ lab_url }}">Open working copy in JupyterLab</a></body>
+</html>

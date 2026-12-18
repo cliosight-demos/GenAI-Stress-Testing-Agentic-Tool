@@ -1,0 +1,64 @@
+{
+  "cron": {
+    "trigger_type": "schedule",
+    "schedule": {
+      "type": "cron",
+      "expression": "0 9 * * 1-5",
+      "timezone": "Asia/Kolkata"
+    },
+    "inputs": {
+      "report": 1
+    }
+  },
+  "interval": {
+    "trigger_type": "schedule",
+    "schedule": {
+      "type": "interval",
+      "every_seconds": 3600
+    },
+    "inputs": {
+      "report": 1
+    }
+  },
+  "one_time": {
+    "trigger_type": "schedule",
+    "schedule": {
+      "type": "one_time",
+      "run_at": "2030-01-01T09:00:00+05:30"
+    },
+    "inputs": {
+      "report": 1
+    }
+  },
+  "event": {
+    "trigger_type": "event",
+    "event_type": "report.updated",
+    "filter": {
+      "report_id": 1
+    },
+    "inputs": {
+      "report": {
+        "event": "report_id"
+      }
+    }
+  },
+  "email": {
+    "trigger_type": "event",
+    "event_type": "email.received",
+    "filter": {
+      "to": "cliosight+reports@localhost",
+      "subject_contains": "send report"
+    },
+    "inputs": {
+      "report": 1
+    }
+  },
+  "webhook": {
+    "trigger_type": "webhook",
+    "inputs": {
+      "report": {
+        "event": "report_id"
+      }
+    }
+  }
+}

@@ -1,0 +1,9 @@
+{
+  "trigger_definition": {
+    "trigger_type": "update",
+    "trigger_entity": "contacts",
+    "trigger_condition_query": "SELECT ('{{old_row.stage}}' <> '{{new_row.stage}}') AS 'condition'",
+    "trigger_action_query": "INSERT INTO contacts_scd (email, stage, start_datetime) VALUES ('{{new_row.email}}', '{{new_row.stage}}', '{{current_datetime}}')",
+    "label": "Existing Contact stage scd open"
+  }
+}
