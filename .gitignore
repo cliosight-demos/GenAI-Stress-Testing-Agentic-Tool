@@ -3,7 +3,6 @@ __pycache__/
 *.py[cod]
 instance/
 notebook-work/
-/integrations/genai-stress-testing/
 .venv*/
 .vscode/
 .idea/
@@ -28,6 +27,7 @@ HANDOFF.md
 !/automation_demo.ipynb
 !/cliosight_methods_demo.ipynb
 !/finance_collections_demo.ipynb
+!/genai_*.ipynb
 *.joblib
 *.pkl
 *.gguf

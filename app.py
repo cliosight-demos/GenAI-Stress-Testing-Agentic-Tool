@@ -10,16 +10,17 @@ import secrets
 import sqlite3
 import stat
 import subprocess
+import tempfile
 import time
 import uuid
-from contextlib import contextmanager
+from contextlib import ExitStack, closing, contextmanager
 from datetime import datetime, timedelta
 from functools import wraps
 from pathlib import Path
 from urllib.parse import urlparse
 
 from flask import (
-    Flask, Response, abort, flash, g, jsonify, redirect, render_template, request,
+    Flask, Response, abort, flash, g, has_request_context, jsonify, redirect, render_template, request,
     send_file, session, url_for,
 )
 from werkzeug.security import check_password_hash, generate_password_hash
@@ -44,6 +45,7 @@ import notebook_storage as notebooks
 import jupyter_admin
 import security_settings
 import summarization
+import stress_test_dataset
 from automation_mail import ADDRESS_PATTERN, MailError, send_summary_email
 from data_preparation import prepare_ml_splits, prepare_rows, quality_summary
 from automation import validate_definition
@@ -182,6 +184,14 @@ def init_db():
         db().executescript(summarization.SCHEMA)
         db().executescript(ml_storage.SCHEMA)
         db().execute("BEGIN IMMEDIATE")
+        event_columns = {row["name"] for row in db().execute("PRAGMA table_info(automation_events)")}
+        for column in ("archive_id", "archived_at", "archive_expires_at"):
+            if column not in event_columns:
+                db().execute(f"ALTER TABLE automation_events ADD COLUMN {column} TEXT")
+        db().execute(
+            "CREATE INDEX IF NOT EXISTS automation_events_archive "
+            "ON automation_events(owner_id, archive_id, id)"
+        )
         config_columns = {row["name"] for row in
                           db().execute("PRAGMA table_info(automation_configs)")}
         if "enabled" not in config_columns:
@@ -213,6 +223,12 @@ def init_db():
             db().execute("ALTER TABLE reports ADD COLUMN share_expires_at TEXT")
         if "source_backend" not in report_columns:
             db().execute("ALTER TABLE reports ADD COLUMN source_backend TEXT")
+        if "stress_run_id" not in report_columns:
+            db().execute("ALTER TABLE reports ADD COLUMN stress_run_id TEXT")
+        db().execute(
+            "CREATE UNIQUE INDEX IF NOT EXISTS reports_stress_run "
+            "ON reports(owner_id, stress_run_id) WHERE stress_run_id IS NOT NULL"
+        )
         db().execute(
             "UPDATE reports SET source_backend = ("
             "SELECT storage_backend FROM datasets "
@@ -306,6 +322,7 @@ def finish_response(response):
             if not accepted:
                 # Do not send a response that would take the account/address over
                 # its data cap. The request itself was counted before routing.
+                response.close()
                 response = too_many_requests(
                     "The hourly data transfer limit has been reached. Try again later.",
                     retry_after,
@@ -368,9 +385,75 @@ def login_required(fn):
     return wrapped
 
 
+def stress_report_summaries(owner_id):
+    path = app.config.get("A2A_REPORTING_DATABASE")
+    if path is None:
+        return None
+    with closing(sqlite3.connect(Path(path).as_uri() + "?mode=ro", uri=True)) as connection:
+        rows = connection.execute(
+            "SELECT task_id, created_at, json_extract(payload_json, '$.workload'), "
+            "json_extract(payload_json, '$.model'), json_extract(payload_json, '$.failure_count'), "
+            "json_extract(payload_json, '$.test_count') FROM a2a_reporting_tasks "
+            "WHERE owner_id = ? ORDER BY created_at DESC, task_id DESC",
+            (owner_id,),
+        ).fetchall()
+    return [{"id": task_id, "created_at": created_at, "workload": workload,
+             "model": model, "failure_count": failures, "test_count": count}
+            for task_id, created_at, workload, model, failures, count in rows]
+
+
+@app.get("/stress-reports")
+@login_required
+def stress_reports():
+    try:
+        reports = stress_report_summaries(session["user_id"])
+    except sqlite3.Error:
+        app.logger.exception("Could not read stress-test reports.")
+        abort(503, "Stress-test reports are unavailable.")
+    return render_template("stress_reports.html", reports=reports)
+
+
+@app.get("/python-sdk")
+def python_sdk_docs():
+    return render_template("python_sdk.html")
+
+
+@app.get("/project-overview")
+def project_overview():
+    return render_template("project_overview.html")
+
+
+@app.get("/python-sdk/scoreboard.ipynb")
+def scoreboard_notebook():
+    return send_file(ROOT / "genai_scoreboard.ipynb", as_attachment=True,
+                     download_name="genai_scoreboard.ipynb")
+
+
+@app.get("/stress-reports/<task_id>")
+@login_required
+def stress_report_detail(task_id):
+    path = app.config.get("A2A_REPORTING_DATABASE")
+    if path is None:
+        abort(404)
+    try:
+        with closing(sqlite3.connect(Path(path).as_uri() + "?mode=ro", uri=True)) as connection:
+            row = connection.execute(
+                "SELECT payload_json, artifact_text, created_at FROM a2a_reporting_tasks "
+                "WHERE owner_id = ? AND task_id = ?",
+                (session["user_id"], task_id),
+            ).fetchone()
+        if row is None:
+            abort(404)
+        payload = json.loads(row[0])
+    except (sqlite3.Error, ValueError):
+        app.logger.exception("Could not read the stress-test report.")
+        abort(503, "Stress-test report is unavailable.")
+    return render_template("stress_report_detail.html", payload=payload, report=row[1], created_at=row[2])
+
+
 def emit_event(owner_id, event_type, payload):
     """Record a data change in the caller's open transaction and queue matching workflows."""
-    source = "workflow" if request.environ.get("cliosight.workflow_run") else "app"
+    source = "workflow" if has_request_context() and request.environ.get("cliosight.workflow_run") else "app"
     db().execute("SAVEPOINT automation_event")
     try:
         events.publish_event(db(), owner_id, event_type, payload, source)
@@ -598,6 +681,89 @@ def create_dataset_record(name, content, owner_id, database_id="sqlite", storage
     emit_event(owner_id, "dataset.created",
                {"dataset_id": cursor.lastrowid, "name": name, "database_id": database_id})
     return cursor.lastrowid
+
+
+def stress_run_report_name(payload):
+    completed = max(datetime.fromisoformat(record["completed_at"]) for record in payload["records"])
+    levels = {record.get("rule_difficulty") for record in payload["records"]}
+    labels = {"easy": "Easy", "medium": "Medium", "hard": "Hard", "custom": "Existing rules", None: "Unspecified"}
+    level = labels[next(iter(levels))] if len(levels) == 1 else "Mixed"
+    return ("GenAI stress test run - %s - %s - %s" %
+            (level, payload["model"], completed.isoformat(timespec="seconds")))
+
+
+def import_stress_test_report(owner_id, payload):
+    name = "GenAI stress test results - %s.csv" % payload["period_end"]
+    new_rows = stress_test_dataset.rows_for_report(payload)
+    with db():
+        db().execute("BEGIN IMMEDIATE")
+        matches = db().execute(
+            "SELECT * FROM datasets WHERE owner_id = ? AND name = ? ORDER BY id",
+            (owner_id, name),
+        ).fetchall()
+        if len(matches) > 1:
+            raise ValueError("Multiple stress-test datasets have the same date and name.")
+        if not matches:
+            content = stress_test_dataset.write_csv(new_rows)
+            if len(content.encode("utf-8")) > 5 * 1024 * 1024:
+                raise ValueError("The daily stress-test dataset would exceed 5 MB.")
+            dataset_id = create_dataset_record(name, content, owner_id)
+        else:
+            item = matches[0]
+            dataset_id = item["id"]
+            if item["storage_backend"] != "sqlite":
+                raise ValueError("The daily stress-test dataset must use SQLite.")
+            headers, rows = parse_csv(item["content"])
+            if headers != list(stress_test_dataset.COLUMNS):
+                raise ValueError("The daily stress-test dataset has an incompatible schema.")
+            matching = [row for row in rows if row[0] == payload["run_id"]]
+            if matching:
+                if sorted(matching) != sorted(new_rows):
+                    raise ValueError("The daily dataset contains a different or incomplete report.")
+            else:
+                if item["draft"] is not None:
+                    raise ValueError("Save or discard the daily dataset's working copy before importing.")
+                content = stress_test_dataset.write_csv(rows + new_rows)
+                if len(content.encode("utf-8")) > 5 * 1024 * 1024:
+                    raise ValueError("The daily stress-test dataset would exceed 5 MB.")
+                store_dataset_table(dataset_id, content)
+                db().execute("UPDATE datasets SET content = ? WHERE id = ?", (content, dataset_id))
+                emit_event(owner_id, "dataset.updated", {"dataset_id": dataset_id, "name": name})
+        if payload["schema_version"] == 3:
+            run_content = stress_test_dataset.write_csv(new_rows)
+            saved = db().execute(
+                "SELECT * FROM reports WHERE owner_id=? AND stress_run_id=?",
+                (owner_id, payload["run_id"]),
+            ).fetchone()
+            if saved:
+                if saved["source_dataset_id"] != dataset_id or saved["content"] != run_content:
+                    raise ValueError("The existing run report has changed or has a different source.")
+            else:
+                report_name = stress_run_report_name(payload)
+                report_id = create_report_record(
+                    owner_id, dataset_id, report_name, run_content,
+                )
+                db().execute(
+                    "UPDATE reports SET stress_run_id=?, saved_sql=? WHERE id=?",
+                    (payload["run_id"], "SELECT * FROM data WHERE report_run_id = '%s'" % payload["run_id"],
+                     report_id),
+                )
+
+
+def backfill_stress_test_reports(owner_id):
+    import a2a_reporting
+
+    path = app.config.get("A2A_REPORTING_DATABASE")
+    if path is None or app.config.get("A2A_REPORT_OWNER_ID") != owner_id:
+        raise ValueError("A2A reporting is not configured for this owner.")
+    with closing(sqlite3.connect(Path(path).as_uri() + "?mode=ro", uri=True)) as connection:
+        rows = connection.execute(
+            "SELECT payload_json FROM a2a_reporting_tasks WHERE owner_id = ? ORDER BY created_at, task_id",
+            (owner_id,),
+        ).fetchall()
+    for (payload_json,) in rows:
+        import_stress_test_report(owner_id, a2a_reporting.validate_report(json.loads(payload_json)))
+    return len(rows)
 
 
 def persist_dataset(name, content, owner_id, database_id="sqlite", report_name=None):
@@ -2279,10 +2445,120 @@ def api_retry_automation_run(run_id):
 @login_required
 def api_automation_events():
     items = db().execute(
-        "SELECT * FROM automation_events WHERE owner_id = ? ORDER BY id DESC LIMIT ?",
+        "SELECT * FROM automation_events WHERE owner_id = ? AND archive_id IS NULL "
+        "ORDER BY id DESC LIMIT ?",
         (session["user_id"], list_limit()),
     ).fetchall()
     return jsonify(events=[events.event_record(item) for item in items])
+
+
+@app.post("/api/automation/event-archives")
+@login_required
+def api_archive_automation_events():
+    payload = request_json_object()
+    days = payload.get("retention_days")
+    if set(payload) != {"retention_days"} or type(days) is not int or not 1 <= days <= 3650:
+        abort(400, "retention_days must be an integer from 1 to 3650.")
+    now = events.utc_now()
+    archive_id = uuid.uuid4().hex
+    with db():
+        cursor = db().execute(
+            "UPDATE automation_events SET archive_id=?, archived_at=?, archive_expires_at=? "
+            "WHERE owner_id=? AND archive_id IS NULL",
+            (archive_id, events.stamp(now), events.stamp(now + timedelta(days=days)),
+             session["user_id"]),
+        )
+        if not cursor.rowcount:
+            abort(409, "There are no recent events to archive.")
+        count = cursor.rowcount
+    return jsonify(id=archive_id, count=count, archived_at=events.stamp(now),
+                   expires_at=events.stamp(now + timedelta(days=days))), 201
+
+
+def archive_before_id():
+    before = request.args.get("before")
+    if before is not None and (not before.isdecimal() or len(before) > 19
+                               or not 1 <= int(before) <= 9223372036854775807):
+        abort(400, "before must be a positive event ID.")
+    return int(before) if before is not None else None
+
+
+@app.get("/api/automation/event-archives")
+@login_required
+def api_automation_event_archives():
+    before = archive_before_id()
+    limit = list_limit()
+    items = db().execute(
+        "SELECT archive_id AS id, MIN(archived_at) AS archived_at, "
+        "MIN(archive_expires_at) AS expires_at, COUNT(*) AS count, MAX(id) AS last_event_id "
+        "FROM automation_events WHERE owner_id=? AND archive_id IS NOT NULL "
+        "AND archive_expires_at > ? GROUP BY archive_id "
+        "HAVING (? IS NULL OR MAX(id) < ?) ORDER BY MAX(id) DESC LIMIT ?",
+        (session["user_id"], events.stamp(events.utc_now()), before, before, limit + 1),
+    ).fetchall()
+    return jsonify(archives=[dict(item) for item in items[:limit]],
+                   next_before=items[limit - 1]["last_event_id"] if len(items) > limit else None)
+
+
+def owned_event_archive(archive_id):
+    if not re.fullmatch(r"[0-9a-f]{32}", archive_id):
+        abort(404)
+    item = db().execute(
+        "SELECT MIN(archived_at) AS archived_at, MIN(archive_expires_at) AS expires_at, "
+        "COUNT(*) AS count FROM automation_events WHERE owner_id=? AND archive_id=? "
+        "AND archive_expires_at > ?",
+        (session["user_id"], archive_id, events.stamp(events.utc_now())),
+    ).fetchone()
+    if not item["count"]:
+        abort(404)
+    return {"id": archive_id, **dict(item)}
+
+
+def archived_event_record(item):
+    return {**events.event_record(item), "dedupe_key": item["dedupe_key"]}
+
+
+@app.get("/api/automation/event-archives/<archive_id>")
+@login_required
+def api_read_automation_event_archive(archive_id):
+    archive = owned_event_archive(archive_id)
+    before = archive_before_id()
+    limit = list_limit()
+    items = db().execute(
+        "SELECT * FROM automation_events WHERE owner_id=? AND archive_id=? "
+        "AND (? IS NULL OR id < ?) ORDER BY id DESC LIMIT ?",
+        (session["user_id"], archive_id, before, before, limit + 1),
+    ).fetchall()
+    return jsonify(archive=archive, events=[archived_event_record(item) for item in items[:limit]],
+                   next_before=items[limit - 1]["id"] if len(items) > limit else None)
+
+
+@app.get("/api/automation/event-archives/<archive_id>/download")
+@login_required
+def api_download_automation_event_archive(archive_id):
+    db().execute("BEGIN")
+    archive = owned_event_archive(archive_id)
+    owner_id = session["user_id"]
+    with ExitStack() as stack:
+        output = stack.enter_context(tempfile.SpooledTemporaryFile(max_size=1024 * 1024, mode="w+b"))
+        output.write(('{"archive":' + json.dumps(archive) + ',"events":[').encode("utf-8"))
+        first = True
+        for item in db().execute(
+            "SELECT * FROM automation_events WHERE owner_id=? AND archive_id=? ORDER BY id DESC",
+            (owner_id, archive_id),
+        ):
+            if not first:
+                output.write(b",")
+            output.write(json.dumps(archived_event_record(item)).encode("utf-8"))
+            first = False
+        output.write(b"]}")
+        size = output.tell()
+        output.seek(0)
+        response = send_file(output, mimetype="application/json", as_attachment=True,
+                             download_name=f"cliosight-events-{archive_id}.json")
+        response.content_length = size
+        stack.pop_all()
+        return response
 
 
 @app.post("/api/automation/events")
@@ -3227,6 +3503,7 @@ def configure_a2a_reporting():
         submit_token=settings["CLIOSIGHT_A2A_REPORT_TOKEN"],
         owner_id=owner_id,
         public_base_url=settings["CLIOSIGHT_A2A_PUBLIC_BASE_URL"],
+        on_report=import_stress_test_report,
     )
     app.config["A2A_REPORT_OWNER_ID"] = owner_id
     app.config["A2A_REPORTING_DATABASE"] = report_path.resolve()

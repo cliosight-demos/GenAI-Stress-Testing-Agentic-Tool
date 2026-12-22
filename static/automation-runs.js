@@ -17,10 +17,20 @@
   const runList = document.getElementById("run-list");
   const runDetail = document.getElementById("run-detail");
   const eventList = document.getElementById("event-list");
+  const archiveList = document.getElementById("event-archive-list");
+  const archiveStatus = document.getElementById("event-archive-status");
+  const archiveDetail = document.getElementById("event-archive-detail");
+  const moreArchives = document.getElementById("more-event-archives");
+  const moreEvents = document.getElementById("more-archived-events");
+  const archiveButton = document.getElementById("archive-events");
   let workflows = [];
   let triggers = [];
   let editingTriggerId = null;
   let refreshTimer = null;
+  let nextArchive = null;
+  let selectedArchive = null;
+  let nextEvent = null;
+  let archivedEvents = [];
 
   const helpText = {
     now: "Fill in the workflow's inputs, then select Run now. The run joins the queue and appears under Runs.",
@@ -246,6 +256,86 @@
     }
   }
 
+  async function loadArchives(append = false) {
+    const before = append ? `&before=${nextArchive}` : "";
+    const result = await request(`/api/automation/event-archives?limit=50${before}`);
+    if (!append) archiveList.replaceChildren();
+    if (!append && !result.archives.length) {
+      emptyRow(archiveList, 4, "No event archives yet.");
+    } else {
+      for (const archive of result.archives) {
+        const row = document.createElement("tr");
+        addCell(row, when(archive.archived_at));
+        addCell(row, when(archive.expires_at));
+        addCell(row, String(archive.count));
+        addActions(row, [["View", "data-view-archive", archive.id, "secondary"]]);
+        const link = document.createElement("a");
+        link.href = `/api/automation/event-archives/${archive.id}/download`;
+        link.textContent = "Download JSON";
+        link.className = "button secondary";
+        row.lastChild.appendChild(link);
+        archiveList.appendChild(row);
+      }
+    }
+    nextArchive = result.next_before;
+    moreArchives.hidden = nextArchive === null;
+  }
+
+  async function loadArchivedEvents(append = false) {
+    const before = append ? `&before=${nextEvent}` : "";
+    const result = await request(`/api/automation/event-archives/${selectedArchive}?limit=25${before}`);
+    archivedEvents = append ? archivedEvents.concat(result.events) : result.events;
+    archiveDetail.textContent = JSON.stringify({ archive: result.archive, events: archivedEvents }, null, 2);
+    archiveDetail.hidden = false;
+    nextEvent = result.next_before;
+    moreEvents.hidden = nextEvent === null;
+  }
+
+  archiveButton.addEventListener("click", async () => {
+    const input = document.getElementById("event-retention");
+    if (!input.reportValidity()) return;
+    archiveButton.disabled = true;
+    try {
+      const archive = await request("/api/automation/event-archives", {
+        method: "POST",
+        body: JSON.stringify({ retention_days: Number(input.value) }),
+      });
+      selectedArchive = null;
+      archiveDetail.hidden = true;
+      moreEvents.hidden = true;
+      setStatus(archiveStatus, `Archived ${archive.count} event(s).`);
+      try {
+        await Promise.all([refreshActivity(), loadArchives()]);
+      } catch (error) {
+        setStatus(archiveStatus, `Archived ${archive.count} event(s), but refresh failed: ${error.message}`, true);
+      }
+    } catch (error) {
+      setStatus(archiveStatus, error.message, true);
+    } finally {
+      archiveButton.disabled = false;
+    }
+  });
+
+  archiveList.addEventListener("click", async (event) => {
+    const button = event.target.closest("button[data-view-archive]");
+    if (!button) return;
+    selectedArchive = button.dataset.viewArchive;
+    try {
+      await loadArchivedEvents();
+      setStatus(archiveStatus, "");
+    } catch (error) {
+      archiveDetail.hidden = true;
+      moreEvents.hidden = true;
+      setStatus(archiveStatus, error.message, true);
+    }
+  });
+  moreArchives.addEventListener("click", () => {
+    loadArchives(true).catch((error) => setStatus(archiveStatus, error.message, true));
+  });
+  moreEvents.addEventListener("click", () => {
+    loadArchivedEvents(true).catch((error) => setStatus(archiveStatus, error.message, true));
+  });
+
   async function refreshWorkflows() {
     workflows = (await request("/api/automation/configs?kind=workflow")).configs;
     renderWorkflows();
@@ -381,6 +471,7 @@
   document.getElementById("refresh-runs").addEventListener("click", refresh);
   // Saving or deleting a workflow config changes the choices here.
   document.addEventListener("cliosight:configs-changed", () => {
+    loadArchives().catch((error) => setStatus(archiveStatus, error.message, true));
     Promise.all([refreshWorkflows().then(refreshActivity), refreshTriggers()])
       .catch((error) => setStatus(startStatus, error.message, true));
   });

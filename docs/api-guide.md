@@ -208,7 +208,7 @@ account. Cancellation is cooperative: it takes effect between model calls and
 tool reads, not during an in-flight call. A cancelled answer is not returned.
 The owner-scoped automation event log records starts, cancellation requests,
 outcomes, tool names and review approval, but not goals, answers or tool data.
-Normal event retention is 30 days when the worker is running; this is not a
+Unarchived event retention is 30 days when the worker is running; this is not a
 tamper-proof audit log. An interrupted process can leave a start without an
 outcome. Agent-selected writes, email, and adaptive multi-step planning are not
 implemented. No models are downloaded automatically. The Python client exposes
@@ -224,7 +224,8 @@ proposal with `GET /api/agent/proposals/{proposal_id}` or reject it with
 15 minutes; repeated approval returns the same report. Approval creates one
 SQLite dataset and report and emits the normal creation events, which may
 activate existing authorized workflows. The proposal and its answer are stored
-in the owner's automation event log and follow its 30-day retention; unlike
+in the owner's automation event log and follow its retention, including any
+chosen archive retention; unlike
 query audit metadata, these records contain the answer. The reviewer is not a
 guarantee of correctness. The Python client provides `propose_agent_report`,
 `get_agent_proposal`, `approve_agent_proposal` and `reject_agent_proposal`.
@@ -521,6 +522,10 @@ them. Nothing runs if the worker is not started.
 | `POST /api/automation/triggers/{id}/pause`, `/resume` | Switch a trigger off or on |
 | `GET /api/automation/events` | Recent events and the number of runs each started |
 | `POST /api/automation/events` | Publish `{ "event_type": "custom.<name>", "payload"?, "event_id"? }` |
+| `POST /api/automation/event-archives` | Archive all recent events with `{ "retention_days": 30 }` (1-3650 days) |
+| `GET /api/automation/event-archives` | List unexpired archives; use `limit` and `before` for pagination |
+| `GET /api/automation/event-archives/{id}` | View an archive's events; use `limit` and `before` for pagination |
+| `GET /api/automation/event-archives/{id}/download` | Download the complete archive as JSON |
 | `POST /api/automation/webhooks/{token}` | Called by another system; checked by signature, not by login |
 
 A run's `status` is `queued`, `running`, `pausing`, `paused`, `stopping`,
@@ -627,8 +632,16 @@ Rules worth knowing:
   taken from an event, a failed run is recorded with the reason.
 - Limits: 50 triggers per account; 200 waiting runs per account (Run now then
   returns `429`, and events and schedules add no more runs until the queue
-  shrinks); 64 KB of event data; events kept for 30 days. Deleting a workflow
+  shrinks); 64 KB of event data; unarchived events kept for 30 days. Deleting a workflow
   config deletes its triggers and cancels its waiting runs.
+
+Archiving removes all of the account's events from Recent events, not just the
+displayed page. Archived events retain their deduplication keys and run links
+until expiry. They are hidden at expiry and deleted by the worker's hourly
+cleanup, so the worker must be running; deleting them also clears linked run
+event IDs. Downloads and account backups are separate copies and do not expire
+automatically. Archive and event lists return `next_before` when more results
+are available. Retention is set independently for each archive.
 
 #### Calling a webhook from another system
 
@@ -1009,6 +1022,18 @@ seaborn, shutil, sklearn, statistics, statsmodels, string, sympy, tempfile,
 textwrap, time, typing, uuid, warnings, openpyxl, IPython, cliosight_client,
 data_preparation, finance_collections_demo, finance_demo_data
 ```
+
+Explicit imports of `GenAIStressClient`, `build_scoreboard`, `load_items`,
+`load_run`, `run`, `save_run`, and `compare_runs` from `cliosight.sdk` are also accepted.
+The read-only client reads archived GenAI runs; `build_scoreboard` aggregates
+saved records without inference. The execution functions can
+call configured models, write local files, invoke the code sandbox, and send
+reports; static approval does not mean they have no side effects.
+
+Both local web interfaces expose `/python-sdk` documentation and a download of
+`genai_scoreboard.ipynb`. That notebook previews synthetic scores by default,
+then optionally reads real GenAI archives and persists a new Cliosight report
+using both Python clients. It does not activate a schedule.
 
 Wildcard imports are flagged. The static policy also flags direct calls to
 dynamic code APIs (`eval`, `exec`, `compile`, `__import__`), process launch and

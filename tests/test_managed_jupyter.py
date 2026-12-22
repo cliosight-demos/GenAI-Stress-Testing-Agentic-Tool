@@ -8,9 +8,11 @@ import time
 import unittest
 import uuid
 from pathlib import Path
+from unittest.mock import patch
 
 import requests
 import websocket
+import managed_jupyter
 from jupyter_client.session import Session
 from jupyter_server.services.kernels.connection.channels import (
     deserialize_msg_from_ws_v1,
@@ -34,7 +36,8 @@ class ManagedJupyterTests(unittest.TestCase):
         cls.headers = {"Authorization": f"token {cls.token}"}
         env = os.environ.copy()
         env.update(HOME=str(root), JUPYTER_CONFIG_DIR=str(root / "config"),
-                   JUPYTER_RUNTIME_DIR=str(root / "runtime"), JUPYTER_TOKEN=cls.token)
+                   JUPYTER_RUNTIME_DIR=str(root / "runtime"), JUPYTER_TOKEN=cls.token,
+                   CLIOSIGHT_GENAI_PYTHON=sys.executable)
         cls.log = open(root / "server.log", "w+")
         cls.process = subprocess.Popen(
             [sys.executable, "-m", "managed_jupyter", "--root", str(root), "--port", str(port)],
@@ -77,15 +80,20 @@ class ManagedJupyterTests(unittest.TestCase):
     def test_cells_are_checked_before_they_reach_the_kernel(self):
         specs = requests.get(self.url + "/api/kernelspecs", headers=self.headers, timeout=10)
         specs.raise_for_status()
-        self.assertEqual(list(specs.json()["kernelspecs"]), ["python3"])
+        self.assertEqual(set(specs.json()["kernelspecs"]), {"python3", "cliosight-genai"})
         terminals = requests.post(self.url + "/api/terminals", headers=self.headers,
                                   json={}, timeout=10)
         self.assertIn(terminals.status_code, (403, 404, 405))
         invalid_kernel = requests.post(self.url + "/api/kernels", headers=self.headers,
                                        json={"name": "unknown"}, timeout=10)
         self.assertEqual(invalid_kernel.status_code, 400)
+        for name in ("python3", "cliosight-genai"):
+            with self.subTest(kernel=name):
+                self._check_kernel(name)
+
+    def _check_kernel(self, name):
         created = requests.post(self.url + "/api/kernels", headers=self.headers,
-                                json={"name": "python3"}, timeout=20)
+                                json={"name": name}, timeout=20)
         created.raise_for_status()
         kernel_id = created.json()["id"]
         connection = None
@@ -179,3 +187,13 @@ class ManagedJupyterTests(unittest.TestCase):
             if connection is not None:
                 connection.close()
             requests.delete(self.url + f"/api/kernels/{kernel_id}", headers=self.headers, timeout=10)
+
+    def test_only_explicitly_configured_interpreter_is_exposed(self):
+        with patch.dict(os.environ, {}, clear=True):
+            self.assertEqual(set(managed_jupyter.configured_kernels()), {"python3"})
+        with patch.dict(os.environ, {"CLIOSIGHT_GENAI_PYTHON": "relative/python"}):
+            with self.assertRaisesRegex(ValueError, "absolute path"):
+                managed_jupyter.configured_kernels()
+        with patch.dict(os.environ, {"CLIOSIGHT_GENAI_PYTHON": sys.executable}):
+            manager = managed_jupyter.CheckedKernelSpecManager()
+            self.assertEqual(manager.get_kernel_spec("cliosight-genai").argv[0], sys.executable)

@@ -1,0 +1,23 @@
+{% extends "base.html" %}
+{% block title %}Stress-test reports | Cliosight{% endblock %}
+{% block content %}
+<div class="page-heading"><div><p class="eyebrow">YOUR WORKSPACE</p><h1>GenAI stress-test reports</h1></div></div>
+<section class="card">
+  {% if reports is none %}
+    <p>The local A2A reporting receiver is not configured.</p>
+  {% elif not reports %}
+    <p>No stress-test reports have been received for this account.</p>
+  {% else %}
+    <div class="table-wrap"><table>
+      <thead><tr><th>Received</th><th>Workload</th><th>Model</th><th>Failures</th><th>Details</th></tr></thead>
+      <tbody>
+      {% for item in reports %}
+        <tr><td>{{ item.created_at }}</td><td>{{ item.workload }}</td>
+          <td>{{ item.model }}</td><td>{{ item.failure_count }}/{{ item.test_count }}</td>
+          <td><a href="{{ url_for('stress_report_detail', task_id=item.id) }}">View</a></td></tr>
+      {% endfor %}
+      </tbody>
+    </table></div>
+  {% endif %}
+</section>
+{% endblock %}

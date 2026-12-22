@@ -1,11 +1,219 @@
-# Cliosight local prototype
+# Cliosight: data engineering and GenAI result reporting
 
-A local demonstration of CSV datasets, a SQL editor, snapshot reports, and public
-read-only sharing. This is **not the production Cliosight platform** and is not
-ready for deployment on the public internet.
+Cliosight here is a **smaller implementation of Template #6,
+[Data Engineering](https://cliosight.co.in/migration.html), of
+[cliosight.co.in](https://cliosight.co.in/)**, extended with reporting for
+GenAI stress-test runs. The reporting is meant to lead to better model choices,
+by keeping each run's results so that teams can see how models' performance
+improves over time. It is a GHCI 2027 Hackathon project: a local prototype,
+**not the production Cliosight platform**, and not ready for deployment on the
+public internet.
 
-Use **Dark mode** in the header to switch themes. The choice is saved in the
-current browser; light mode is the default.
+**The GenAI testing project:**
+[GenAI stress testing](integrations/genai-stress-testing/README.md) is the
+companion tool that tests models and sends its results to Cliosight. It has its
+own README. This README covers Cliosight only.
+
+## Solution overview and key features
+
+Cliosight turns data into queryable, shareable reports and automates the steps
+in between. GenAI test results arrive as ordinary datasets and reports, so the
+same tools work on them.
+
+- Upload CSV files into SQLite or MySQL datasets and query them with SQL.
+- Save report snapshots and share them with revocable public links.
+- Clean data and build training, validation and test splits.
+- Define jobs and workflows as JSON and run them on demand, on a schedule or
+  from events, webhooks and email.
+- Use a Python client, a CLI and Jupyter notebooks.
+- Use local AI models for a read-only agent, workflow drafts and summaries.
+- Back up an account's database, export data and check its integrity.
+- Receive GenAI stress-test results over A2A, one report per completed run.
+
+```mermaid
+flowchart LR
+    CSV["CSV uploads"] --> DS["Datasets<br/>SQLite or MySQL"]
+    GT["GenAI testing tool"] -->|"A2A 1.0"| RX["Reporting receiver"]
+    RX --> DS
+    DS --> SQL["SQL, preparation, ML"]
+    SQL --> RP["Reports and sharing"]
+    DS <--> AU["Automation workflows"]
+    RP --> H["Person compares results<br/>and chooses a model"]
+```
+
+### Template #6 coverage
+
+The website lists Data Engineering as a planned, advanced template: moving,
+transforming and sharing data across databases and processing pipelines, using
+Automation, SQL and Python. This is how far the prototype goes.
+
+| Template #6 item | In this project | Not included |
+|---|---|---|
+| Storage integration | SQLite and MySQL datasets, CSV upload, allowlisted HTTPS JSON import | Cloud storage, PostgreSQL, MariaDB |
+| Cliosight API in Python | `cliosight_client.py`, CLI and example notebooks against the local API | The production Cliosight API, a published package |
+| Database backup | Verified account-database archive, CSV export, integrity checks | Full-instance or MySQL-native backup, production restore |
+| TensorFlow and PyTorch | Not implemented; tabular ML uses scikit-learn | TensorFlow, PyTorch |
+| Data pipeline setup | JSON jobs and workflows, a worker queue, triggers, results written back to datasets | Parallel steps within one workflow, SQL trigger dispatch |
+| Project portability | CSV export, JSON workflow definitions, notebook download, single-VM install scripts | Whole-project export and import |
+| Sharing with role-based access | Separate accounts, owner-scoped data, public read-only links | Role-based access control |
+
+The GenAI result reporting is an addition to the template.
+
+## Technology stack and system architecture
+
+| Layer | Technology |
+|---|---|
+| Web app and API | Python, Flask, HTML, CSS and JavaScript |
+| Storage | SQLite; optional local MySQL |
+| Data and ML | pandas, sqlglot, scikit-learn |
+| Automation | Background worker with a SQLite queue, JSON schema validation |
+| Notebooks | Optional managed JupyterLab |
+| AI models | Local Ollama |
+| Agent integration | A2A 1.0.0 JSON-RPC receiver |
+
+```mermaid
+flowchart LR
+    B["Browser UI"] --> APP["Flask app"]
+    SDK["Python client, CLI, notebooks"] --> APP
+    TT["GenAI testing tool"] -->|"A2A"| RPC["A2A receiver, /a2a"]
+    RPC --> APP
+    RPC --> A2ADB[("A2A SQLite")]
+    APP --> DB[("App SQLite")]
+    APP --> MY[("MySQL, optional")]
+    APP --> OL["Ollama, local"]
+    DB --> WK["Automation worker"]
+    WK --> APP
+```
+
+How a result arrives over A2A:
+
+```mermaid
+sequenceDiagram
+    participant S as Testing tool (A2A client)
+    participant C as Cliosight receiver
+    participant A as A2A store
+    participant W as Cliosight workspace
+    S->>C: GET /.well-known/agent-card.json
+    C-->>S: Skill stress-test-reporting, Bearer token required
+    S->>C: POST /a2a SendMessage
+    C->>C: Check loopback, token, size, schema and metrics
+    C->>A: Insert or get task by owner and run_id
+    C->>W: Update daily dataset and create run report
+    C-->>S: Task with TASK_STATE_COMPLETED
+```
+
+## GenAI models and components used
+
+| Component | Default model | Safeguard |
+|---|---|---|
+| Read-only agent | `qwen3.6:27b` | `phi4` reviews every answer; flagged answers are withheld |
+| Workflow drafts and AI summaries | `nemotron-3-nano:4b` | The user reviews before saving or relying on them |
+| Tabular ML (not generative AI) | Logistic, ridge and k-means models | Separate test data for evaluation |
+| A2A reporting receiver | No model | Fixed validation rules |
+
+The server administrator can change the models. All of them run locally.
+
+```mermaid
+flowchart LR
+    U["Signed-in user"] --> AG["Read-only agent<br/>qwen3.6:27b"]
+    AG --> TOOLS["Read datasets and reports"]
+    TOOLS --> REV["phi4 reviews the answer"]
+    U --> AUT["Drafts and summaries<br/>nemotron-3-nano:4b"]
+    AUT --> HR["User reviews"]
+    RX["A2A receiver<br/>no model"] --> ST["Datasets and reports"]
+```
+
+## Data sources and processing approach
+
+Data comes from CSV uploads, saved public reports from the same server,
+allowlisted HTTPS JSON APIs used in workflows, and GenAI test results sent over
+A2A. The demos use synthetic sample data.
+
+```mermaid
+flowchart TD
+    A["CSV upload"] --> D["Datasets"]
+    B["Allowlisted HTTPS JSON API"] --> W["Workflow steps"]
+    C["Test results over A2A"] --> V{"Valid schema and metrics?"}
+    V -->|"No"| X["Rejected"]
+    V -->|"Yes"| D
+    D --> Q["SQL queries"]
+    D <--> P["Cleaning and ML splits"]
+    D <--> W
+    Q --> R["Report snapshots"]
+    R --> S["Download or public link"]
+```
+
+Datasets and reports are limited to 100,000 rows and 5 MB. Limits are reported
+as errors rather than truncating data.
+
+## Security, privacy, and responsible AI considerations
+
+- Passwords are hashed; write requests need a CSRF token.
+- Requests, sign-ins and data transfer are rate limited.
+- Data is scoped to its owner. Public links are read-only and revocable.
+- The A2A receiver accepts loopback requests with a report-only token and keeps
+  its history in a separate private database.
+- AI models run locally. AI output is marked for review and is not fact-checked.
+- The notebook code checks are best-effort, **not a sandbox**.
+
+```mermaid
+flowchart LR
+    U["Browser or Python client"] -->|"session, CSRF, rate limits"| APP["Flask app"]
+    V["Visitor"] -->|"revocable read-only link"| APP
+    T["GenAI testing tool"] -->|"loopback and report-only token"| RX["A2A receiver"]
+    APP --> OWN[("Owner-scoped data")]
+    RX --> OWN
+    RX --> PRIV[("Private A2A store")]
+    APP -->|"stays local"| OL["Ollama models"]
+```
+
+## Scalability and potential real-world application
+
+The same pattern of datasets, SQL, workflows and reports fits finance
+operations such as invoice collections (included as a synthetic demo),
+operational reporting and tracking AI model quality. Today it runs on one
+machine. Production use would need the items below.
+
+```mermaid
+flowchart LR
+    NOW["Today: one machine,<br/>SQLite queue and workers"] -.-> F1["Future: distributed workers"]
+    NOW -.-> F2["Future: more database and<br/>cloud connectors"]
+    NOW -.-> F3["Future: TensorFlow and PyTorch steps"]
+    NOW -.-> F4["Future: role-based access<br/>and HTTPS deployment"]
+    NOW -.-> F5["Future: model comparison dashboard"]
+```
+
+## Python SDK
+
+`CliosightClient` in [cliosight_client.py](cliosight_client.py) covers datasets,
+reports, data preparation, ML jobs, automation, summaries, the agent,
+notebooks, integrity checks and backups. It is a local module, not a published
+package, and its reference is a work in progress.
+
+- In the app, **Open Python SDK docs** (`/python-sdk`) describes it.
+- [cliosight_methods_demo.ipynb](cliosight_methods_demo.ipynb): datasets,
+  reports and data preparation.
+- [automation_demo.ipynb](automation_demo.ipynb): automation and AI/ML.
+- [finance_collections_demo.ipynb](finance_collections_demo.ipynb): an
+  end-to-end finance workflow on synthetic data.
+- [genai_automation_explorer.ipynb](genai_automation_explorer.ipynb): account
+  and automation inventory, with account access off by default.
+
+See [CLI and Python client](#cli-and-python-client) for examples.
+
+## Repository layout
+
+| Path | Contents |
+|---|---|
+| Repository root | The Cliosight app, Python client, worker and demo notebooks |
+| `templates/`, `static/` | Web interface |
+| `examples/`, `docs/` | Workflow examples, API guide and OpenAPI files |
+| `deploy/` | Single-VM installation |
+| `tests/` | Cliosight tests |
+| `integrations/genai-stress-testing/` | The GenAI testing project, with its own README |
+
+Use **Switch to dark mode** in the header to change themes. The choice is saved
+in the current browser; light mode is the default.
 
 ## API documentation
 
@@ -46,13 +254,21 @@ workflow effects. Existing summary and workflow model settings are separate and
 unchanged. Batch selection happens before any data is read; it is not adaptive
 multi-step planning.
 
-## Local stress-test reporting
+## GenAI result reporting (A2A receiver)
 
-The opt-in local A2A reporting receiver accepts validated aggregate metrics
-and returns a deterministic report. It requires a separately provisioned,
-report-scoped token and fixed owner; see the
-[receiver setup and limitations](A2A_REPORTING_RECEIVER.md). It does not run
-tests or send email.
+The local A2A reporting receiver accepts validated aggregate metrics and
+detailed test records with rules and cases. Each accepted run is saved to a
+daily SQLite dataset and, for complete-run reports, an individual report. The
+day is the local date of the latest record's timestamp; older grouped v1/v2
+reports use their UTC end date. A2A task history is stored separately.
+
+The receiver is off unless all four settings are present when the app starts:
+`CLIOSIGHT_A2A_REPORTING_DATABASE`, `CLIOSIGHT_A2A_REPORT_TOKEN`,
+`CLIOSIGHT_A2A_REPORT_OWNER_ID` and `CLIOSIGHT_A2A_PUBLIC_BASE_URL`. See
+[receiver setup and limitations](A2A_REPORTING_RECEIVER.md). Detailed records
+contain prompts and responses and may trigger configured dataset workflows.
+No old runs are automatically backfilled. The receiver does not run tests,
+call models or send email. Its A2A TCK conformance tests have not been run.
 
 ## Partial data integrity check
 
@@ -159,9 +375,12 @@ from the SQLite database where the snapshot itself is stored; legacy snapshots
 with no known source show `Unknown`. Deleting an upload removes its source data
 but does not delete snapshots made from it.
 
-Dataset, report and SQL-result tables scroll horizontally when their columns
-exceed the available width. Headers and values wrap at approximately 32 characters
-per line (depending on character widths), including long unbroken text.
+Dataset, report and SQL-result tables scroll horizontally and vertically as
+needed. Expand long cells to see the full value, or use the copy icon to copy
+it. Beside the SQL editor, the JSON formatter can paste clipboard text and
+format valid JSON locally in the browser. Formatting does not change the SQL,
+table data or downloaded files. Clipboard access depends on browser permissions;
+keyboard paste remains available.
 
 Open a dataset and query the `data` table using the selected database's syntax.
 The editor supports single SELECT, INSERT, UPDATE, and DELETE statements.
@@ -332,7 +551,12 @@ isolation. Review code and only run trusted notebooks.
 `http://localhost:8889` and may require a separate Jupyter sign-in. Its Python
 kernel applies the same best-effort static policy before execution, including
 across cells in the same kernel. The policy is not a sandbox and cannot prevent
-all unsafe or indirect behavior. Terminals and external kernels are disabled.
+all unsafe or indirect behavior. Terminals and arbitrary external kernels are
+disabled. An administrator may explicitly set `CLIOSIGHT_GENAI_PYTHON` to an
+absolute Python executable path before starting the managed server to expose
+one additional checked kernel, **Cliosight GenAI (checked)**; restart a running
+managed server safely to load the setting. The normal checked kernel is
+unchanged, and both kernels use the same policy.
 An independent JupyterLab server, including any existing server on port 8888,
 is outside these checks; it is not stopped or modified.
 Sign in to JupyterLab in the same browser first. The primary account can use
@@ -652,8 +876,14 @@ How it behaves:
 - **Failures.** A failed run is not repeated automatically, because some steps
   may already have written data or sent email. Use **Retry** after checking.
   A run whose worker process died is marked failed on the next worker pass.
+- **Event archives.** Under Recent events, archive all recent events and choose
+  1-3650 days of retention for that archive. View or download archives as JSON.
+  Expired archives are hidden immediately and deleted when the worker next
+  cleans up (normally hourly). Keep the worker running for deletion. Downloads
+  and account backups are separate copies and do not expire automatically.
+  Archived events still support deduplication and agent records until deleted.
 - **Limits.** 50 triggers and 200 waiting runs per account; event data up to
-  64 KB; events are kept for 30 days.
+  64 KB; unarchived events are kept for 30 days while the worker is running.
 
 #### Email through a mail server on the same VM
 

@@ -1,0 +1,96 @@
+{% extends "base.html" %}
+{% block title %}Project overview | Cliosight{% endblock %}
+{% block content %}
+<div class="page-heading">
+  <div>
+    <p class="eyebrow">GHCI HACKATHON PROJECT</p>
+    <h1>Data engineering and GenAI result reporting</h1>
+    <p>Cliosight here is a smaller implementation of Template #6,
+      <a href="https://cliosight.co.in/migration.html" target="_blank" rel="noopener noreferrer">Data Engineering</a>,
+      of cliosight.co.in, extended with reporting for GenAI stress-test runs.
+      The reporting is meant to lead to better model choices, by keeping each
+      run's results so that teams can see how models' performance improves over time.</p>
+    <p>The companion GenAI testing tool tests models and sends its results here.
+      It has its own documentation:
+      <a href="http://127.0.0.1:8765/python-sdk" target="_blank" rel="noopener noreferrer">GenAI testing Python SDK</a>.</p>
+  </div>
+</div>
+
+<section class="card">
+  <h2>Solution overview and key features</h2>
+  <ul>
+    <li>Upload CSV files into SQLite or MySQL datasets and query them with SQL.</li>
+    <li>Save report snapshots and share them with revocable public links.</li>
+    <li>Clean data and build training, validation and test splits.</li>
+    <li>Run JSON workflows on demand, on a schedule or from events, webhooks and email.</li>
+    <li>Use a Python client, a CLI and Jupyter notebooks.</li>
+    <li>Back up an account's database, export data and check its integrity.</li>
+    <li>Receive GenAI stress-test results over A2A, one report per completed run.</li>
+  </ul>
+  <h3>Template #6 coverage</h3>
+  <div class="table-wrap"><table>
+    <thead><tr><th>Template item</th><th>In this project</th><th>Not included</th></tr></thead>
+    <tbody>
+      <tr><td>Storage integration</td><td>SQLite, MySQL, CSV, allowlisted HTTPS JSON import</td><td>Cloud storage, PostgreSQL, MariaDB</td></tr>
+      <tr><td>Cliosight API in Python</td><td>Local Python client, CLI, notebooks</td><td>Production API, published package</td></tr>
+      <tr><td>Database backup</td><td>Account archive, CSV export, integrity checks</td><td>Full-instance backup, production restore</td></tr>
+      <tr><td>TensorFlow and PyTorch</td><td>Not implemented; tabular ML uses scikit-learn</td><td>TensorFlow, PyTorch</td></tr>
+      <tr><td>Data pipeline setup</td><td>Jobs, workflows, worker queue, triggers</td><td>Parallel steps within a workflow, SQL trigger dispatch</td></tr>
+      <tr><td>Project portability</td><td>CSV export, JSON definitions, notebook download</td><td>Whole-project export and import</td></tr>
+      <tr><td>Role-based sharing</td><td>Separate accounts, read-only public links</td><td>Role-based access control</td></tr>
+    </tbody>
+  </table></div>
+</section>
+
+<section class="card">
+  <h2>Technology stack and system architecture</h2>
+  <p>Python and Flask serve the web app and API, with SQLite storage and optional
+    local MySQL. pandas, sqlglot and scikit-learn handle data and ML. A
+    background worker runs automation, and an A2A 1.0.0 JSON-RPC receiver
+    accepts test results.</p>
+  <p>Testing tool &rarr; A2A receiver &rarr; validation &rarr; daily dataset and
+    run report &rarr; SQL, sharing and workflows.</p>
+  <p>The <a href="{{ url_for('python_sdk_docs') }}">Cliosight Python SDK</a> is a
+    local package, not a published one, and its reference is a work in progress.</p>
+</section>
+
+<section class="card">
+  <h2>GenAI models and components used</h2>
+  <ul>
+    <li><strong>Read-only agent:</strong> <code>qwen3.6:27b</code>, with <code>phi4</code> reviewing every answer.</li>
+    <li><strong>Workflow drafts and summaries:</strong> <code>nemotron-3-nano:4b</code>, reviewed by the user.</li>
+    <li><strong>Tabular ML (not generative AI):</strong> logistic, ridge and k-means models.</li>
+    <li><strong>A2A receiver:</strong> fixed validation rules, no model.</li>
+  </ul>
+  <p>These are the default models. All run locally through Ollama.</p>
+</section>
+
+<section class="card">
+  <h2>Data sources and processing approach</h2>
+  <p>Data comes from CSV uploads, saved public reports from the same server,
+    allowlisted HTTPS JSON APIs used in workflows, and GenAI test results sent
+    over A2A. The demos use synthetic sample data. Results are validated before
+    they become datasets; then SQL, preparation and workflows can use them.
+    Oversized data is reported as an error rather than truncated.</p>
+</section>
+
+<section class="card">
+  <h2>Security, privacy, and responsible AI considerations</h2>
+  <ul>
+    <li>Passwords are hashed, write requests need a CSRF token and requests are rate limited.</li>
+    <li>Data is scoped to its owner; public links are read-only and revocable.</li>
+    <li>The A2A receiver accepts loopback requests with a report-only token.</li>
+    <li>AI models run locally. AI output is not fact-checked; review it.</li>
+    <li>Notebook code checks are best-effort, not a sandbox.</li>
+  </ul>
+</section>
+
+<section class="card">
+  <h2>Scalability and potential real-world application</h2>
+  <p>Datasets, SQL, workflows and reports fit finance operations such as invoice
+    collections, operational reporting and tracking AI model quality. Today the
+    prototype runs on one machine. Distributed workers, more connectors,
+    TensorFlow and PyTorch steps, role-based access, HTTPS deployment and a
+    model comparison dashboard are future work.</p>
+</section>
+{% endblock %}

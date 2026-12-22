@@ -1,9 +1,22 @@
-<div class="table-wrap" tabindex="0" role="region" aria-label="Data table">
+<div class="table-wrap data-table-wrap" tabindex="0" role="region" aria-label="Data table">
 <table>
-  <thead><tr>{% for header in table_headers %}<th><div class="table-cell">{{ header }}</div></th>{% endfor %}</tr></thead>
+  <thead><tr>{% for header in table_headers %}<th scope="col"><div class="table-cell">{{ header }}</div></th>{% endfor %}</tr></thead>
   <tbody>
-  {% for row in table_rows %}<tr>{% for value in row %}<td><div class="table-cell">{{ value if value is not none else 'NULL' }}</div></td>{% endfor %}</tr>
+  {% for row in table_rows %}<tr>{% for value in row %}{% set text = 'NULL' if value is none else value|string %}
+    <td>{% if text|length > 24 or '\n' in text or '\r' in text %}
+      <details class="data-cell">
+        <summary><span class="data-cell-preview">{{ text }}</span><span class="data-cell-expand">Expand</span><span class="data-cell-collapse">Collapse</span></summary>
+        <div class="data-cell-full">{{ text }}</div>
+      </details>
+    {% else %}<div class="table-cell">{{ text }}</div>{% endif %}
+      <button type="button" class="secondary cell-copy" data-copy-value='{{ text|tojson }}'
+              aria-label="Copy {{ table_headers[loop.index0] if loop.index0 < table_headers|length else 'cell' }} value" title="Copy cell value">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="8" y="8" width="12" height="12" rx="1"/><path d="M16 8V5a1 1 0 0 0-1-1H5a1 1 0 0 0-1 1v10a1 1 0 0 0 1 1h3"/></svg>
+      </button>
+    </td>
+  {% endfor %}</tr>
   {% else %}<tr><td colspan="{{ table_headers|length or 1 }}">No rows.</td></tr>{% endfor %}
   </tbody>
 </table>
 </div>
+<p class="table-copy-status" data-table-copy-status role="status" aria-live="polite"></p>

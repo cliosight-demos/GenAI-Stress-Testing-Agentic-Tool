@@ -1,0 +1,539 @@
+"""Model choices and the local UI API. Offline only."""
+import json
+import io
+import os
+import tempfile
+import time
+import unittest
+import urllib.error
+import urllib.request
+from pathlib import Path
+from unittest.mock import Mock, patch
+
+from cliosight import adversary, harness, models, web
+from cliosight.llm import DEFAULTS, role_config
+
+
+class ModelChoices(unittest.TestCase):
+    def setUp(self):
+        self.env = {key: os.environ.get(key) for key in (
+            "ADVERSARY_PROVIDER", "ADVERSARY_MODEL", "CRITIC_PROVIDER", "CRITIC_MODEL",
+            "VERIFIER_PROVIDER", "VERIFIER_MODEL", "DISPUTE_PROVIDER", "DISPUTE_MODEL",
+            "TARGET_PROVIDER", "TARGET_MODEL", "GEMINI_API_KEY"
+        )}
+
+    def tearDown(self):
+        for key, value in self.env.items():
+            if value is None:
+                os.environ.pop(key, None)
+            else:
+                os.environ[key] = value
+
+    def test_project_defaults_are_listed(self):
+        listed = {
+            "adversary": {(c["provider"], c["model"]) for c in models.ADVERSARY_CHOICES},
+            "verifier": {(c["provider"], c["model"]) for c in models.VERIFIER_CHOICES},
+        }
+        listed["critic"] = {(c["provider"], c["model"]) for c in models.CRITIC_CHOICES}
+        self.assertIn(DEFAULTS["adversary"], listed["adversary"])
+        self.assertIn(DEFAULTS["critic"], listed["critic"])
+        self.assertIn(DEFAULTS["verifier"], listed["verifier"])
+        self.assertIn(("mock", "mock"), listed["adversary"])
+        self.assertIn(("mock", "mock"), listed["verifier"])
+        with patch.dict(os.environ, {}, clear=True):
+            self.assertEqual(role_config("target"), ("ollama", "aya-expanse:8b"))
+            self.assertEqual(role_config("dispute"), ("off", "off"))
+            for role in ("adversary", "critic", "verifier"):
+                self.assertEqual(role_config(role)[0], "ollama")
+
+    def test_apply_sets_env_and_rejects_unknown_provider(self):
+        applied = models.apply_config({
+            "adversary": {"provider": "copilot", "model": "gemini-4-neon"},
+            "verifier": {"provider": "ollama", "model": "phi4"},
+        })
+        self.assertEqual(applied["adversary"]["model"], "gemini-4-neon")
+        self.assertEqual(os.environ["VERIFIER_MODEL"], "phi4")
+        with self.assertRaises(models.ConfigError):
+            models.apply_selection("adversary", "cohere", "command-r")
+        with self.assertRaises(models.ConfigError):
+            models.apply_selection("verifier", "ollama", "not a model")
+        os.environ["DISPUTE_PROVIDER"] = "anthropic"
+        self.assertEqual(models.apply_selection("dispute", "off", "off")["provider"], "off")
+        self.assertEqual(os.environ["DISPUTE_PROVIDER"], "off")
+        self.assertEqual(role_config("dispute"), ("off", "off"))
+
+    def test_copilot_auto_is_available_for_every_role(self):
+        for role, choices in models.CHOICES.items():
+            with self.subTest(role=role):
+                self.assertIn(("copilot", "auto"), {
+                    (choice["provider"], choice["model"]) for choice in choices
+                })
+        self.assertEqual(
+            models.validate_selection("target", "copilot", "auto"),
+            ("copilot", "auto"),
+        )
+
+    def test_local_phi4_verifier_can_be_selected_from_the_ui_choices(self):
+        choice = next(choice for choice in models.public_config()["verifier"]["choices"]
+                      if choice["provider"] == "ollama" and choice["model"] == "phi4")
+        models.apply_selection("verifier", choice["provider"], choice["model"])
+        self.assertEqual(role_config("verifier"), ("ollama", "phi4"))
+
+    def test_local_qwen3_target_can_be_selected_from_the_ui_choices(self):
+        choice = next(choice for choice in models.public_config()["target"]["choices"]
+                      if choice["provider"] == "ollama" and choice["model"] == "qwen3:8b")
+        models.apply_selection("target", choice["provider"], choice["model"])
+        self.assertEqual(role_config("target"), ("ollama", "qwen3:8b"))
+
+    def test_named_copilot_targets_can_be_selected_from_the_ui_choices(self):
+        choices = {(choice["provider"], choice["model"])
+                   for choice in models.public_config()["target"]["choices"]}
+        for model in ("gemini-4-hydrogen", "gemini-4-neon", "claude-sonnet-5.5"):
+            with self.subTest(model=model):
+                self.assertIn(("copilot", model), choices)
+                models.apply_selection("target", "copilot", model)
+                self.assertEqual(role_config("target"), ("copilot", model))
+
+    def test_saved_config_round_trip(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "ui_config.json")
+            models.save_config({
+                "adversary": {"provider": "mock", "model": "mock"},
+                "verifier": {"provider": "mock", "model": "mock"},
+            }, path)
+            os.environ["ADVERSARY_MODEL"] = "gemini-2.5-pro"
+            models.load_saved_config(path)
+            self.assertEqual(os.environ["ADVERSARY_PROVIDER"], "mock")
+            self.assertEqual(os.environ["ADVERSARY_MODEL"], "mock")
+
+    def test_target_round_trip_and_old_configs(self):
+        config = {
+            "adversary": {"provider": "mock", "model": "mock"},
+            "verifier": {"provider": "mock", "model": "mock"},
+            "target": {"provider": "ollama", "model": "aya-expanse:8b"},
+        }
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "ui_config.json")
+            models.save_config(config, path)
+            os.environ["TARGET_PROVIDER"] = "mock"
+            os.environ["TARGET_MODEL"] = "mock"
+            models.load_saved_config(path)
+            self.assertEqual(role_config("target"), ("ollama", "aya-expanse:8b"))
+            del config["target"]
+            models.save_config(config, path)
+            os.environ["TARGET_PROVIDER"] = "mock"
+            os.environ["TARGET_MODEL"] = "mock"
+            models.load_saved_config(path)
+            self.assertEqual(role_config("target"), ("mock", "mock"))
+
+    def test_invalid_target_does_not_change_other_roles(self):
+        os.environ["ADVERSARY_PROVIDER"] = "ollama"
+        os.environ["ADVERSARY_MODEL"] = "existing"
+        with self.assertRaises(models.ConfigError):
+            models.apply_config({
+                "adversary": {"provider": "mock", "model": "mock"},
+                "verifier": {"provider": "mock", "model": "mock"},
+                "target": {"provider": "gemini", "model": "example"},
+            })
+        self.assertEqual(role_config("adversary"), ("ollama", "existing"))
+
+    def test_public_config_exposes_only_supported_providers(self):
+        os.environ["GEMINI_API_KEY"] = "secret-value"
+        config = models.public_config()
+        payload = json.dumps(config)
+        self.assertNotIn("secret-value", payload)
+        self.assertNotIn("keys", config)
+        self.assertEqual(set(config["providers"]), {"ollama", "copilot", "mock"})
+        for role in models.ROLES:
+            for choice in config[role]["choices"]:
+                self.assertIn(choice["provider"], {"ollama", "copilot", "mock", "off"})
+            for provider in ("gemini", "anthropic", "openai", "grok"):
+                with self.subTest(role=role, provider=provider):
+                    with self.assertRaisesRegex(models.ConfigError, "Unsupported provider"):
+                        models.validate_selection(role, provider, "example")
+
+    def test_legacy_saved_provider_fails_without_changing_configuration(self):
+        data = {
+            "adversary": {"provider": "gemini", "model": "example"},
+            "verifier": {"provider": "mock", "model": "mock"},
+        }
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "ui_config.json")
+            Path(path).write_text(json.dumps(data), encoding="utf-8")
+            with patch.dict(os.environ, {"ADVERSARY_PROVIDER": "ollama"}):
+                with self.assertRaisesRegex(models.ConfigError, "Invalid saved model configuration.*gemini"):
+                    models.load_saved_config(path)
+                self.assertEqual(os.environ["ADVERSARY_PROVIDER"], "ollama")
+            self.assertEqual(json.loads(Path(path).read_text(encoding="utf-8")), data)
+
+    def test_local_catalog_excludes_remote_models(self):
+        response = {
+            "models": [
+                {"name": "qwen3:8b"},
+                {"name": "cloud:latest", "remote_model": "cloud"},
+                {"name": "aya-expanse:8b"},
+                {"name": "qwen3:8b"},
+            ]
+        }
+        opener = Mock()
+        opener.open.return_value = io.BytesIO(json.dumps(response).encode())
+        with patch.dict(os.environ, {"OLLAMA_BASE_URL": "http://127.0.0.1:11434"}), \
+                patch.object(models.urllib.request, "build_opener", return_value=opener):
+            self.assertEqual(models.local_models(), ["aya-expanse:8b", "qwen3:8b"])
+        opener.open.assert_called_once_with("http://127.0.0.1:11434/api/tags", timeout=10)
+
+    def test_local_catalog_rejects_remote_endpoint(self):
+        with patch.dict(os.environ, {"OLLAMA_BASE_URL": "http://example.com:11434"}), \
+                patch.object(models.urllib.request, "build_opener") as network:
+            with self.assertRaisesRegex(models.ConfigError, "local HTTP URL"):
+                models.local_models()
+            network.assert_not_called()
+
+    def test_local_catalog_surfaces_connection_errors(self):
+        opener = Mock()
+        opener.open.side_effect = urllib.error.URLError("unavailable")
+        with patch.dict(os.environ, {"OLLAMA_BASE_URL": "http://127.0.0.1:11434"}), \
+                patch.object(models.urllib.request, "build_opener", return_value=opener):
+            with self.assertRaisesRegex(models.ConfigError, "Cannot load local Ollama models"):
+                models.local_models()
+
+
+class UiApi(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.env = {key: os.environ.get(key) for key in (
+            "ADVERSARY_PROVIDER", "ADVERSARY_MODEL", "CRITIC_PROVIDER", "CRITIC_MODEL",
+            "VERIFIER_PROVIDER", "VERIFIER_MODEL", "DISPUTE_PROVIDER", "DISPUTE_MODEL",
+            "TARGET_PROVIDER", "TARGET_MODEL"
+        )}
+        web.APP = web.App()
+        web.APP.config_path = os.path.join(self.tmp.name, "ui_config.json")
+        web.APP.rule_config_path = os.path.join(self.tmp.name, "ui_rule_config.json")
+        web.APP.items = os.path.join(self.tmp.name, "items.json")
+        web.APP.results = os.path.join(self.tmp.name, "results.json")
+        web.APP.report = os.path.join(self.tmp.name, "report.md")
+        web.APP.reference_dir = os.path.join(self.tmp.name, "reference")
+        web.APP.rules = os.path.join(self.tmp.name, "rules")
+        os.makedirs(web.APP.rules)
+        self.httpd = web.serve("127.0.0.1", 0, block=False, load_config=False)
+        self.base = "http://127.0.0.1:%s" % self.httpd.server_address[1]
+
+    def tearDown(self):
+        self.httpd.shutdown()
+        self.httpd.server_close()
+        self.tmp.cleanup()
+        web.APP = web.App()
+        for key, value in self.env.items():
+            if value is None:
+                os.environ.pop(key, None)
+            else:
+                os.environ[key] = value
+
+    def _json(self, method, path, payload=None):
+        data = None if payload is None else json.dumps(payload).encode()
+        request = urllib.request.Request(self.base + path, data=data, method=method)
+        if data is not None:
+            request.add_header("Content-Type", "application/json")
+        with urllib.request.urlopen(request) as response:
+            return response.status, json.loads(response.read().decode())
+
+    def _wait_job(self):
+        deadline = time.monotonic() + 10
+        while web.APP.job.snapshot()["running"] and time.monotonic() < deadline:
+            time.sleep(0.01)
+        job = web.APP.job.snapshot()
+        self.assertFalse(job["running"])
+        return job
+
+    def test_page_offers_both_roles(self):
+        with urllib.request.urlopen(self.base + "/") as response:
+            html = response.read().decode()
+        self.assertIn("Adversary", html)
+        self.assertIn("Critic", html)
+        self.assertIn("Verifier", html)
+        self.assertIn("Dispute audit", html)
+        self.assertIn("no target queue", html)
+        self.assertIn("Use mock pipeline models", html)
+        self.assertLess(html.index('id="rule-difficulty"'), html.index("<h2>Adversary</h2>"))
+        self.assertLess(html.index("<h2>Target under test</h2>"), html.index("<h2>Generate tests</h2>"))
+
+    def test_difficulty_restricts_configuration_and_jobs(self):
+        preset_dir = os.path.join(web.APP.rules, "presets")
+        os.makedirs(preset_dir)
+        Path(preset_dir, "easy_fee.md").write_text("Easy", encoding="utf-8")
+        Path(preset_dir, "medium_fee.md").write_text("Medium", encoding="utf-8")
+        local = {
+            role: {"provider": "ollama", "model": "qwen3:8b"}
+            for role in ("adversary", "critic", "verifier", "target")
+        }
+        local["dispute"] = {"provider": "off", "model": "off"}
+        cloud = {
+            role: {"provider": "copilot", "model": "auto"}
+            for role in ("adversary", "critic", "verifier", "target")
+        }
+        cloud["dispute"] = {"provider": "off", "model": "off"}
+        self._json("POST", "/api/rule-difficulty", {"difficulty": "easy"})
+        with self.assertRaises(urllib.error.HTTPError) as caught:
+            self._json("POST", "/api/config", {**cloud, "difficulty": "easy"})
+        self.assertEqual(caught.exception.code, 400)
+        self.assertIn("Easy requires ollama", json.loads(caught.exception.read())["error"])
+        self._json("POST", "/api/config", {**local, "difficulty": "easy"})
+        self._json("POST", "/api/rule-difficulty", {"difficulty": "medium"})
+        with self.assertRaises(urllib.error.HTTPError) as caught:
+            self._json("POST", "/api/job", {"action": "run", "languages": ["en"], "difficulty": "medium"})
+        self.assertIn("Medium requires copilot", json.loads(caught.exception.read())["error"])
+        with self.assertRaises(urllib.error.HTTPError) as caught:
+            self._json("POST", "/api/config", {**cloud, "difficulty": "easy"})
+        self.assertIn("difficulty changed", json.loads(caught.exception.read())["error"])
+        self._json("POST", "/api/config", {**cloud, "difficulty": "medium"})
+        self.assertEqual(role_config("target"), ("copilot", "auto"))
+        with self.assertRaises(urllib.error.HTTPError) as caught:
+            self._json("POST", "/api/job", {"action": "generate", "difficulty": "easy", "languages": ["en"]})
+        self.assertIn("difficulty changed", json.loads(caught.exception.read())["error"])
+        Path(web.APP.rules, "deposit_interest.md").write_text("Hard", encoding="utf-8")
+        self._json("POST", "/api/rule-difficulty", {"difficulty": "hard"})
+        with self.assertRaises(urllib.error.HTTPError) as caught:
+            self._json("POST", "/api/config", {**local, "difficulty": "hard"})
+        self.assertIn("Hard requires copilot", json.loads(caught.exception.read())["error"])
+
+    def test_difficulty_presets_persist_and_route_to_selected_rule(self):
+        preset_dir = os.path.join(web.APP.rules, "presets")
+        os.makedirs(preset_dir)
+        with open(os.path.join(preset_dir, "easy_fee.md"), "w", encoding="utf-8") as stream:
+            stream.write("A simple fee rule.")
+        status, saved = self._json("POST", "/api/rule-difficulty", {"difficulty": "easy"})
+        self.assertEqual((status, saved["difficulty"]), (200, "easy"))
+        self.assertEqual(web.load_rule_config(), "easy")
+        self.assertEqual(self._json("GET", "/api/meta")[1]["rule_difficulty"], "easy")
+        self.assertNotIn("easy_fee.md", web.list_rules(web.APP.rules))
+        with patch.object(web.cli, "cmd_generate") as generate:
+            web.run_action("generate", {"difficulty": "easy", "rule": "easy_fee.md",
+                                        "languages": ["en", "hi"]})
+        self.assertEqual(generate.call_args.args[0].rules, preset_dir)
+        self.assertEqual(generate.call_args.args[0].rule, "easy_fee.md")
+        with patch.object(web.cli.preflight, "review_file", return_value="A simple fee rule."), \
+                patch.object(web.adversary, "generate", return_value={"rule_id": "easy_fee"}) as draft:
+            web.run_action("generate", {"difficulty": "easy", "rule": "easy_fee.md",
+                                        "languages": ["en", "hi"]})
+        self.assertEqual(draft.call_args.args[0]["rule_text"], "A simple fee rule.")
+        self.assertEqual(draft.call_args.args[0]["rule_difficulty"], "easy")
+        self.assertEqual(draft.call_args.kwargs["languages"], ["en", "hi"])
+        self.assertEqual(adversary.load(web.APP.items), [{"rule_id": "easy_fee"}])
+        with self.assertRaises(ValueError):
+            web.run_action("generate", {"difficulty": "easy", "rule": "other.md"})
+        with self.assertRaises(urllib.error.HTTPError) as caught:
+            self._json("POST", "/api/rule-difficulty", {"difficulty": "unknown"})
+        self.assertEqual(caught.exception.code, 400)
+        self.assertEqual(web.load_rule_config(), "easy")
+
+    def test_rule_edit_requires_current_text_and_rejects_unsafe_paths(self):
+        path = os.path.join(web.APP.rules, "example.md")
+        with open(path, "w", encoding="utf-8") as stream:
+            stream.write("Original rule.")
+        status, rule = self._json("GET", "/api/rule?difficulty=custom&name=example.md")
+        self.assertEqual((status, rule["text"]), (200, "Original rule."))
+        payload = {"difficulty": "custom", "name": "example.md",
+                   "original": rule["text"], "text": "Updated rule."}
+        self.assertEqual(self._json("POST", "/api/rule", payload)[0], 200)
+        with open(path, encoding="utf-8") as stream:
+            self.assertEqual(stream.read(), "Updated rule.")
+        with self.assertRaises(urllib.error.HTTPError) as caught:
+            self._json("POST", "/api/rule", payload)
+        self.assertEqual(caught.exception.code, 409)
+        for name in ("../ui_config.json", "link.md"):
+            if name == "link.md":
+                os.symlink(path, os.path.join(web.APP.rules, name))
+            with self.subTest(name=name), self.assertRaises(urllib.error.HTTPError) as caught:
+                self._json("POST", "/api/rule", {**payload, "name": name})
+            self.assertEqual(caught.exception.code, 400)
+        self.assertTrue(web.APP.job.begin("run"))
+        with self.assertRaises(urllib.error.HTTPError) as caught:
+            self._json("POST", "/api/rule", {**payload, "original": "Updated rule."})
+        self.assertEqual(caught.exception.code, 409)
+        web.APP.job.finish()
+
+    def test_sending_details_requires_confirmation_and_a_completed_task(self):
+        with patch.object(web.metrics, "build_run_document", return_value={"schema_version": 3}), \
+                patch.object(web.harness, "load", return_value=[{}]), \
+                patch.object(web.reporting, "send_from_environment", return_value={
+                    "task": {"id": "task-1", "status": {"state": "TASK_STATE_COMPLETED"}}
+                }) as send:
+            with self.assertRaisesRegex(ValueError, "Confirm"):
+                web.start_job("send-report", {})
+            web.run_action("send-report", {"confirm_details": True})
+            send.assert_called_once_with({"schema_version": 3})
+
+    def test_result_details_include_snapshots_and_actual_failures(self):
+        record = {
+            "rule_id": "fee", "lang": "en", "kind": "code", "target": "mock:mock",
+            "response": "def fee(x): return 0",
+            "case_spec": {"rule": "Fee is 100.", "checks": [{"args": [1], "expected": 100}]},
+            "verdict": {"pass": False, "detail": "0/1 passed",
+                        "failed_tests": [{"args": [1], "expected": 100, "actual": 0}]},
+        }
+        harness.save([record], web.APP.results)
+        status, result = self._json("GET", "/api/results")
+        self.assertEqual(status, 200)
+        self.assertEqual(result["records"][0]["case_spec"], record["case_spec"])
+        self.assertEqual(result["records"][0]["failed_tests"], record["verdict"]["failed_tests"])
+        self.assertEqual(result["records"][0]["response"], record["response"])
+
+    def test_config_and_unknown_job(self):
+        status, body = self._json("POST", "/api/config", {
+            "adversary": {"provider": "copilot", "model": "gemini-4-neon"},
+            "critic": {"provider": "ollama", "model": "qwen3:8b"},
+            "verifier": {"provider": "mock", "model": "mock"},
+            "dispute": {"provider": "off", "model": "off"},
+            "target": {"provider": "copilot", "model": "auto"},
+        })
+        self.assertEqual(status, 200)
+        self.assertEqual(body["saved"]["verifier"]["provider"], "mock")
+        self.assertEqual(body["saved"]["critic"]["model"], "qwen3:8b")
+        self.assertEqual(body["saved"]["dispute"]["provider"], "off")
+        self.assertEqual(body["saved"]["target"], {"provider": "copilot", "model": "auto"})
+        self.assertEqual(os.environ["ADVERSARY_MODEL"], "gemini-4-neon")
+        self.assertEqual(os.environ["DISPUTE_PROVIDER"], "off")
+        meta_status, meta = self._json("GET", "/api/meta")
+        self.assertEqual(meta_status, 200)
+        self.assertEqual(meta["adversary"]["model"], "gemini-4-neon")
+        self.assertEqual(meta["target"]["provider"], "copilot")
+        self.assertEqual(meta["providers"]["copilot"]["key"], None)
+        request = urllib.request.Request(
+            self.base + "/api/config",
+            data=json.dumps({
+                "adversary": {"provider": "gemini", "model": "example"},
+                "verifier": {"provider": "mock", "model": "mock"},
+            }).encode(),
+            method="POST",
+            headers={"Content-Type": "application/json"},
+        )
+        with self.assertRaises(urllib.error.HTTPError) as caught:
+            urllib.request.urlopen(request)
+        self.assertEqual(caught.exception.code, 400)
+        self.assertIn("Unsupported provider", json.loads(caught.exception.read())["error"])
+        self.assertEqual(os.environ["ADVERSARY_PROVIDER"], "copilot")
+        request = urllib.request.Request(
+            self.base + "/api/job",
+            data=json.dumps({"action": "nope"}).encode(),
+            method="POST",
+            headers={"Content-Type": "application/json"},
+        )
+        with self.assertRaises(urllib.error.HTTPError) as caught:
+            urllib.request.urlopen(request)
+        self.assertEqual(caught.exception.code, 400)
+
+    def test_config_cannot_change_during_a_job(self):
+        self.assertTrue(web.APP.job.begin("run"))
+        with self.assertRaises(urllib.error.HTTPError) as caught:
+            self._json("POST", "/api/config", {
+                "adversary": {"provider": "mock", "model": "mock"},
+                "verifier": {"provider": "mock", "model": "mock"},
+                "target": {"provider": "mock", "model": "mock"},
+            })
+        self.assertEqual(caught.exception.code, 409)
+        self.assertFalse(os.path.exists(web.APP.config_path))
+
+    def test_reference_requires_confirmation_and_valid_languages(self):
+        for payload in (
+            {"languages": ["en"]},
+            {"languages": [], "confirm_task_contract": True},
+            {"languages": ["kannlish", "kannlish"], "confirm_task_contract": True},
+            {"languages": ["unknown"], "confirm_task_contract": True},
+        ):
+            payload["action"] = "run-reference"
+            with self.subTest(payload=payload), \
+                    patch.object(harness, "run") as run, \
+                    self.assertRaises(urllib.error.HTTPError) as caught:
+                self._json("POST", "/api/job", payload)
+            self.assertEqual(caught.exception.code, 400)
+            run.assert_not_called()
+        self.assertFalse(os.path.exists(web.APP.reference_dir))
+
+    def test_selected_languages_and_reference_are_forwarded(self):
+        with patch.object(web.cli, "cmd_generate") as generate:
+            web.run_action("generate", {"rule": "deposit_interest.md", "reference": True,
+                                        "languages": ["en", "hi"]})
+        self.assertTrue(generate.call_args.args[0].reference)
+        self.assertEqual(generate.call_args.args[0].languages, ["en", "hi"])
+        with patch.object(web.cli, "cmd_review") as review:
+            web.run_action("approve", {"languages": ["en", "hi"]})
+        self.assertEqual(review.call_args.args[0].languages, ["en", "hi"])
+        self.assertTrue(review.call_args.args[0].approve)
+        with patch.object(web.cli, "cmd_run") as run:
+            web.run_action("run", {"languages": ["en", "hi"]})
+        self.assertEqual(run.call_args.args[0].languages, ["en", "hi"])
+        with self.assertRaises(ValueError):
+            web.start_job("ai-review", {"languages": ["en", "en"]})
+
+    def test_reference_job_keeps_results_separate(self):
+        source = os.path.join(os.path.dirname(__file__), "..", "rules", "late_fee_calculator.md")
+        with open(source, encoding="utf-8") as f:
+            rule = f.read()
+        item = {
+            "rule_id": "late_fee_calculator", "rule_text": rule, "reviewed": True,
+            "function_name": "calculate_late_fee",
+            "tasks": {"kannlish": "calculate_late_fee(balance, payment_missed)"},
+            "tests": [{"args": [1], "expected": 99}],
+        }
+        with open(web.APP.items, "w", encoding="utf-8") as f:
+            json.dump([item], f)
+        with open(web.APP.results, "w", encoding="utf-8") as f:
+            json.dump([], f)
+        record = {"rule_id": "late_fee_calculator", "lang": "kannlish", "kind": "code",
+                  "target": "mock:mock", "verdict": {"pass": True, "detail": "29/29 tests passed"}}
+        with patch.object(harness, "run", return_value=[record]) as run:
+            status, _ = self._json("POST", "/api/job", {
+                "action": "run-reference", "languages": ["kannlish"], "confirm_task_contract": True,
+            })
+            self.assertEqual(status, 202)
+            self.assertIsNone(self._wait_job()["error"])
+        self.assertEqual(run.call_args.kwargs["langs"], ["kannlish"])
+        self.assertEqual(len(run.call_args.args[0][0]["tests"]), 29)
+        self.assertTrue(run.call_args.args[0][0]["require_int_return"])
+        _, body = self._json("GET", "/api/reference-results")
+        self.assertEqual(body["records"][0]["lang"], "kannlish")
+        self.assertTrue(os.path.isfile(body["path"]))
+        with open(web.APP.items, encoding="utf-8") as f:
+            self.assertEqual(json.load(f)[0]["tests"], item["tests"])
+        with open(web.APP.results, encoding="utf-8") as f:
+            self.assertEqual(json.load(f), [])
+
+    def test_mock_generates_only_selected_late_fee_rule(self):
+        source = os.path.join(os.path.dirname(__file__), "..", "rules", "late_fee_calculator.md")
+        with open(source, encoding="utf-8") as f:
+            rule = f.read()
+        with open(os.path.join(web.APP.rules, "late_fee_calculator.md"), "w", encoding="utf-8") as f:
+            f.write(rule)
+        with open(os.path.join(web.APP.rules, "other.md"), "w", encoding="utf-8") as f:
+            f.write("Different rule")
+        with open(web.APP.items, "w", encoding="utf-8") as f:
+            f.write("existing draft")
+        with patch.dict(os.environ, {"ADVERSARY_PROVIDER": "mock", "CRITIC_PROVIDER": "mock"}), \
+                patch.object(web.cli.preflight, "review_file", side_effect=lambda path, _: Path(path).read_text(encoding="utf-8")):
+            self._json("POST", "/api/job", {"action": "generate"})
+            self.assertIn("only supports", self._wait_job()["error"])
+            with open(web.APP.items, encoding="utf-8") as f:
+                self.assertEqual(f.read(), "existing draft")
+            self._json("POST", "/api/job", {"action": "generate", "rule": "late_fee_calculator.md"})
+            self.assertIsNone(self._wait_job()["error"])
+        _, body = self._json("GET", "/api/items")
+        self.assertEqual(len(body["items"]), 1)
+        cases = {test["args"][0]: test["expected"] for test in body["items"][0]["tests"]}
+        self.assertEqual((cases[500], cases[5000], cases[10000]), (100, 500, 750))
+
+    def test_scoped_generation_and_human_approval_via_ui(self):
+        source = Path(__file__).resolve().parents[1] / "rules/late_fee_calculator.md"
+        Path(web.APP.rules, source.name).write_text(source.read_text(encoding="utf-8"), encoding="utf-8")
+        with patch.dict(os.environ, {"ADVERSARY_PROVIDER": "mock", "CRITIC_PROVIDER": "mock"}), \
+                patch.object(web.cli.preflight, "review_file",
+                             side_effect=lambda path, _: Path(path).read_text(encoding="utf-8")):
+            self._json("POST", "/api/job", {"action": "generate", "rule": source.name,
+                                            "languages": ["en", "hi"]})
+            self.assertIsNone(self._wait_job()["error"])
+            item = adversary.load(web.APP.items)[0]
+            self.assertEqual(set(item["questions"]), {"en", "hi"})
+            self._json("POST", "/api/job", {"action": "approve", "languages": ["en"]})
+            self.assertIsNone(self._wait_job()["error"])
+            item = adversary.load(web.APP.items)[0]
+            self.assertTrue(adversary.reviewed_for(item, ["en"]))
+            self.assertFalse(adversary.reviewed_for(item, ["hi"]))

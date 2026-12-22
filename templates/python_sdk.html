@@ -1,0 +1,102 @@
+{% extends "base.html" %}
+{% block title %}Python SDKs | Cliosight{% endblock %}
+{% block content %}
+<section class="panel">
+  <h1>Python SDKs and notebooks</h1>
+  <p>The local Cliosight Python client supports datasets, reports, notebooks,
+    automation, and other workflows. The example notebooks demonstrate its
+    methods. The GenAI client can also read saved stress-test runs and compute
+    scores for a Cliosight report. Both are local packages, not published ones,
+    and their reference is a work in progress.</p>
+  <p><a href="{{ url_for('scoreboard_notebook') }}">Download the two-client scoreboard notebook</a>
+    &middot; <a href="http://127.0.0.1:8765/python-sdk">GenAI SDK documentation (default local port)</a></p>
+
+  <h2>Cliosight method notebooks</h2>
+  <p>Sign in and open <a href="{{ url_for('home', _anchor='notebooks') }}">Python notebooks</a>
+    in the reporting workspace. When managed JupyterLab is configured, use
+    <strong>Open in JupyterLab</strong> or download an example from the notebook list.
+    Local notebook links are disabled in hosted mode.</p>
+  <ul>
+    <li><code>cliosight_methods_demo.ipynb</code> demonstrates dataset and report
+      operations and data preparation.</li>
+    <li><code>automation_demo.ipynb</code> demonstrates automation and AI/ML workflows.</li>
+    <li><code>finance_collections_demo.ipynb</code> demonstrates a finance workflow
+      using synthetic data.</li>
+  </ul>
+  <p>These notebooks also contain individually selectable method examples. They
+    may require a running app, account sign-in, and additional services or
+    dependencies. Some create or update account data; review each cell and its
+    instructions before running it. Only run trusted notebook code.</p>
+
+  <h2>Two-client scoreboard setup</h2>
+  <p>For the GenAI integration and scoreboard notebook, use Python 3.11+ in a
+    trusted local Jupyter environment. From this repository:</p>
+  <pre><code>python -m pip install -r integrations/genai-stress-testing/requirements.txt</code></pre>
+  <p>The notebook locates the repository so it can import both the installed
+    <code>cliosight</code> package and the local <code>cliosight_client.py</code>.
+    Its default preview uses synthetic runs: no HTTP, login, inference, writes or scheduling.</p>
+
+  <h2>GenAIStressClient</h2>
+  <pre><code>from cliosight.sdk import GenAIStressClient
+genai = GenAIStressClient("http://127.0.0.1:8765", timeout=30)
+catalog = genai.runs()               # choose archived run IDs explicitly
+records = genai.read_run(run_id)     # original records, not the UI preview
+rows = genai.scoreboard([records])   # deterministic; no model calls</code></pre>
+  <dl>
+    <dt><code>metadata()</code></dt><dd>Server model configuration and supported languages.</dd>
+    <dt><code>runs()</code></dt><dd>Archived run metadata, newest first. Only the server's
+      <code>runs/history</code> archives are listed. No arbitrary file paths are accepted.</dd>
+    <dt><code>read_run(run_id)</code></dt><dd>Original records including timestamps, verdicts,
+      case fingerprints, case specifications and verification configuration. Raises on HTTP or data errors.</dd>
+    <dt><code>scoreboard(runs, expected_cases=None)</code></dt><dd>Report-ready rows for overall,
+      model, language, task, daily-model and model/language/task/difficulty breakdowns, plus response evidence.
+      <code>runs</code> is a list of record lists. Duplicate runs or responses are rejected.
+      Optional <code>expected_cases</code> maps every selected run ID to its original
+      <code>[(rule_id, language, kind), ...]</code> plan. Do not infer this plan from observed results.</dd>
+  </dl>
+  <p>The HTTP client is read-only and accepts loopback HTTP URLs only, without proxies
+    or redirects. It does not generate tests, approve cases or start models.
+    For reviewed model execution use the existing in-process
+    <code>cliosight.sdk.load_items</code>, <code>run</code>, <code>save_run</code> and
+    <code>compare_runs</code> methods. Configure providers explicitly; model execution
+    can incur credits, and new-case generation still requires Copilot preflight.</p>
+
+  <h2>CliosightClient: persistence and retrieval</h2>
+  <pre><code>from getpass import getpass
+import pandas as pd
+from cliosight_client import CliosightClient
+
+client = CliosightClient("http://127.0.0.1:5000")
+client.login(input("Username: "), getpass("Password: "))
+report = client.create_report("Reviewed scoreboard snapshot", pd.DataFrame(rows))
+saved = client.read_report(report["id"])
+print(report["url"])</code></pre>
+  <dl>
+    <dt><code>login(username, password)</code></dt><dd>Establish a session and verify login.
+      The client handles CSRF. Do not save credentials in cells or source files.</dd>
+    <dt><code>reports()</code>, <code>datasets()</code></dt><dd>List the signed-in account's resources.</dd>
+    <dt><code>read_report(id_or_url)</code>, <code>read_dataset(dataset_id)</code></dt>
+      <dd>Return pandas DataFrames. Read values may be strings; convert numeric columns explicitly.</dd>
+    <dt><code>create_report(name, frame, database_id="sqlite")</code></dt><dd>Create a new report and
+      a separate source dataset; returns <code>id</code>, <code>dataset_id</code> and <code>url</code>.
+      Every call creates a snapshot and can trigger account workflows; it does not update an existing dashboard.</dd>
+    <dt><code>schedule_workflow(name, workflow_config_id, ..., cron=..., timezone=...)</code></dt>
+      <dd>Schedule an already-saved, supported workflow. This does not execute an arbitrary notebook or script.
+      The sample notebook never creates schedules.</dd>
+  </dl>
+
+  <h2>Reading the final scoreboard</h2>
+  <p><strong>Score = passed answer/code responses / completed verified responses &times; 100.</strong>
+    Each response counts once, regardless of the number of code checks.
+    Infrastructure errors and planned missing responses are incomplete, not model failures.
+    With no completed responses, the score is blank, not zero. Without original plans,
+    coverage is unknown; entire absent runs cannot be inferred. Do not sum summary rows together.</p>
+  <p>Daily rows use each response's recorded local completion date. Missing planned responses
+    have unknown completion day. <code>record_json</code> retains evidence, including sampling
+    and target options where available. AI verdicts and numeric-gate flags need human review.
+    Historical run records do not certify case approval. Scores from different cases, difficulty
+    levels, verifiers or model versions are descriptive, not a fair ranking.</p>
+  <p>The notebook verifies saved counts and original response JSON after creating a report.
+    No live scores or daily schedule are created simply by opening this documentation.</p>
+</section>
+{% endblock %}

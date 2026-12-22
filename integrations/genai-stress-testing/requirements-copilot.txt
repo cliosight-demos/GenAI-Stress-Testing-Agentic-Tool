@@ -1,0 +1,2 @@
+# Optional GitHub Copilot provider. Requires Python 3.11+.
+microsoft-copilot-sdk==2.0.15

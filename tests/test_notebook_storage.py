@@ -87,6 +87,28 @@ class NotebookVerificationTests(unittest.TestCase):
         self.assertTrue(result["valid"], result)
         self.assertEqual(result["policy_violations"], [])
 
+    def test_only_named_stress_sdk_entry_points_are_approved(self):
+        allowed = self.notebook_bytes(nbformat.v4.new_code_cell(
+            "from cliosight.sdk import GenAIStressClient, build_scoreboard, load_items, run, save_run, compare_runs"
+        ))
+        self.assertTrue(notebook_storage.verify_python_code(allowed)["valid"])
+        for source in ("import cliosight.sdk", "from cliosight import harness",
+                       "from cliosight.sdk import harness", "from cliosight.sdk import *"):
+            with self.subTest(source=source):
+                result = notebook_storage.verify_python_code(
+                    self.notebook_bytes(nbformat.v4.new_code_cell(source))
+                )
+                self.assertFalse(result["valid"])
+
+    def test_only_the_named_genai_kernel_survives_metadata_cleaning(self):
+        for requested, expected in (("cliosight-genai", "cliosight-genai"), ("other", "python3")):
+            doc = nbformat.v4.new_notebook(metadata={
+                "kernelspec": {"name": requested, "display_name": requested, "language": "python"}
+            })
+            cleaned = json.loads(notebook_storage.clean_notebook(json.dumps(doc).encode("utf-8")))
+            with self.subTest(kernel=requested):
+                self.assertEqual(cleaned["metadata"]["kernelspec"]["name"], expected)
+
     def test_existing_demo_notebooks_pass_the_static_policy(self):
         project = Path(__file__).resolve().parents[1]
         for name in notebook_storage.DEMO_FILES:

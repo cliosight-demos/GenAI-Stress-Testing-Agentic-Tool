@@ -1,6 +1,7 @@
 import json
 import os
 import socketserver
+import sqlite3
 import tempfile
 import threading
 import time
@@ -19,6 +20,8 @@ from werkzeug.serving import make_server
 
 import automation
 import automation_events as events
+import account_backup
+import stress_daily
 from app import app, db, init_db
 from automation_mail import MailError, send_summary_email, send_table_email
 from automation_schedule import first_run, next_cron, next_run, validate_schedule
@@ -180,6 +183,31 @@ class AutomationQueueTests(unittest.TestCase):
         })
         self.assertEqual(response.status_code, 201)
         return response.get_json()["id"]
+
+    def test_daily_stress_workflow_persists_snapshot_through_client(self):
+        with app.app_context():
+            owner_id = db().execute("SELECT id FROM users WHERE username='alice'").fetchone()["id"]
+        client = AccountClient(app, owner_id, "alice", "http://localhost", 0)
+        config = client.create_automation_config("workflow", "Daily Easy test", stress_daily.workflow())
+        queued = client.run_workflow(config["id"])
+
+        def fake_target(model, store, step):
+            rows = [{
+                "model": model, "language": language, "kind": kind, "status": "completed",
+                "passed": True, "error": "", "verifier": "local", "case_fingerprint": "case",
+                "run_id": "run", "completed_at": "today", "latency_ms": 1,
+                "case_review": "local", "integer_check": False,
+            } for language in stress_daily.LANGUAGES for kind in ("answer", "code")]
+            return store.write_json(step + "-responses.json", rows)
+
+        with patch.object(stress_daily, "run_target", side_effect=fake_target):
+            self.worker.pass_once()
+        result = client.read_automation_run(queued["id"])
+        self.assertEqual(result["status"], "succeeded", result["error"])
+        report = client.read_report(result["outputs"]["report"]["id"])
+        overall = report.loc[report["row_type"] == "overall"].iloc[0]
+        self.assertEqual(float(overall["score_percent"]), 100)
+        self.assertEqual(int(overall["completed"]), 80)
 
     def test_notebook_email_example_sends_to_local_smtp(self):
         report_id = self.report()
@@ -695,6 +723,139 @@ class AutomationQueueTests(unittest.TestCase):
                                     json={"event_type": "report.updated", "payload": {}})
         self.assertEqual(rejected.status_code, 400)
         self.assertEqual(len(self.runs("queued")), 2)
+
+    def test_event_archives_clear_recent_events_and_are_owner_scoped(self):
+        now = datetime(2026, 12, 21, 6, 0, tzinfo=UTC)
+        other = app.test_client()
+        self.account(other, "bob")
+        other_headers = {"X-CSRF-Token": self.token(other)}
+        with patch("automation_events.utc_now", return_value=now):
+            for name in ("first", "second"):
+                result = self.client.post("/api/automation/events", headers=self.headers, json={
+                    "event_type": "custom.test", "payload": {"name": name}, "event_id": name,
+                })
+                self.assertEqual(result.status_code, 202)
+                if name == "first":
+                    first_event_id = result.json["event_id"]
+            with self.worker.connect() as connection, connection:
+                connection.execute(
+                    "INSERT INTO automation_runs (owner_id, workflow_name, started_by, event_id, "
+                    "status, definition_json, inputs_json, queued_at) VALUES "
+                    "(1, 'test', 'event', ?, 'succeeded', '{}', '{}', ?)",
+                    (first_event_id, events.stamp(now)),
+                )
+            self.assertEqual(other.post("/api/automation/events", headers=other_headers, json={
+                "event_type": "custom.other", "payload": {},
+            }).status_code, 202)
+            for invalid in (0, 3651, True, 1.5, "30", None):
+                result = self.client.post("/api/automation/event-archives", headers=self.headers,
+                                          json={"retention_days": invalid})
+                self.assertEqual(result.status_code, 400)
+            self.assertEqual(self.client.post("/api/automation/event-archives",
+                                               json={"retention_days": 1}).status_code, 400)
+            result = self.client.post("/api/automation/event-archives", headers=self.headers,
+                                      json={"retention_days": 1})
+            self.assertEqual(result.status_code, 201)
+            archive = result.get_json()
+            self.assertEqual(archive["count"], 2)
+            self.assertEqual(archive["expires_at"], events.stamp(now + timedelta(days=1)))
+            with self.worker.connect() as connection:
+                self.assertEqual(connection.execute(
+                    "SELECT event_id FROM automation_runs").fetchone()[0], first_event_id)
+            path = "/api/automation/event-archives/" + archive["id"]
+            self.assertEqual(self.client.get("/api/automation/events").json["events"], [])
+            self.assertEqual(len(other.get("/api/automation/events").json["events"]), 1)
+            self.assertEqual(other.get(path).status_code, 404)
+            self.assertEqual(other.get(path + "/download").status_code, 404)
+            self.assertEqual(other.get("/api/automation/event-archives").json["archives"], [])
+            page = self.client.get(path + "?limit=1").json
+            self.assertEqual(page["events"][0]["payload"], {"name": "second"})
+            older = self.client.get(f"{path}?limit=1&before={page['next_before']}").json
+            self.assertEqual(older["events"][0]["payload"], {"name": "first"})
+            self.assertIsNone(older["next_before"])
+            download = self.client.get(path + "/download")
+            self.assertEqual(download.status_code, 200)
+            self.assertIn("attachment", download.headers["Content-Disposition"])
+            self.assertEqual([item["dedupe_key"] for item in download.json["events"]],
+                             ["api:second", "api:first"])
+            duplicate = self.client.post("/api/automation/events", headers=self.headers, json={
+                "event_type": "custom.test", "payload": {}, "event_id": "first",
+            })
+            self.assertTrue(duplicate.json["duplicate"])
+            self.assertEqual(self.client.post("/api/automation/event-archives", headers=self.headers,
+                                              json={"retention_days": 1}).status_code, 409)
+
+        with patch("automation_events.utc_now", return_value=now + timedelta(days=1)):
+            self.assertEqual(self.client.get(path).status_code, 404)
+            self.assertEqual(self.client.get(path + "/download").status_code, 404)
+            self.assertEqual(self.client.get("/api/automation/event-archives").json["archives"], [])
+            with self.worker.connect() as connection, connection:
+                events.prune_events(connection)
+                self.assertEqual(connection.execute(
+                    "SELECT COUNT(*) FROM automation_events WHERE owner_id=1").fetchone()[0], 0)
+                self.assertEqual(connection.execute(
+                    "SELECT COUNT(*) FROM automation_events WHERE owner_id=2").fetchone()[0], 1)
+                self.assertIsNone(connection.execute(
+                    "SELECT event_id FROM automation_runs").fetchone()[0])
+
+    def test_archive_survives_normal_retention_and_paginates(self):
+        now = datetime(2026, 12, 21, 6, 0, tzinfo=UTC)
+        with patch("automation_events.utc_now", return_value=now):
+            archives = []
+            for name in ("first", "second"):
+                self.client.post("/api/automation/events", headers=self.headers, json={
+                    "event_type": "custom.test", "payload": {"name": name},
+                })
+                archives.append(self.client.post("/api/automation/event-archives", headers=self.headers,
+                                                 json={"retention_days": 60}).json["id"])
+            self.client.post("/api/automation/events", headers=self.headers, json={
+                "event_type": "custom.test", "payload": {"name": "unarchived"},
+            })
+            page = self.client.get("/api/automation/event-archives?limit=1").json
+            self.assertEqual(page["archives"][0]["id"], archives[1])
+            older = self.client.get(
+                f"/api/automation/event-archives?limit=1&before={page['next_before']}").json
+            self.assertEqual(older["archives"][0]["id"], archives[0])
+            self.assertIsNone(older["next_before"])
+
+        with patch("automation_events.utc_now", return_value=now + timedelta(days=31)):
+            with self.worker.connect() as connection, connection:
+                events.prune_events(connection)
+            self.assertEqual(self.client.get("/api/automation/events").json["events"], [])
+            self.assertEqual(len(self.client.get("/api/automation/event-archives").json["archives"]), 2)
+
+    def test_account_backup_preserves_event_archive_metadata(self):
+        now = datetime(2026, 12, 21, 6, 0, tzinfo=UTC)
+        original_database = app.config["DATABASE"]
+        with patch("automation_events.utc_now", return_value=now):
+            self.client.post("/api/automation/events", headers=self.headers, json={
+                "event_type": "custom.test", "payload": {"value": "archived"},
+            })
+            archive = self.client.post("/api/automation/event-archives", headers=self.headers,
+                                       json={"retention_days": 10}).json
+            backup = account_backup.build_account_database_backup(original_database, 1)
+            self.assertTrue(account_backup.verify_account_backup(backup)["valid"])
+            target = str(self.root / "restore.sqlite3")
+            try:
+                app.config["DATABASE"] = target
+                init_db()
+                with sqlite3.connect(target) as connection:
+                    connection.execute("INSERT INTO users (id, username, password_hash) VALUES (9, 'target', 'hash')")
+                account_backup.restore_account_backup_to_empty_target(backup, target, 9)
+                restored = app.test_client()
+                with restored.session_transaction() as session:
+                    session["user_id"] = 9
+                    session["username"] = "target"
+                self.assertEqual(restored.get("/api/automation/events").json["events"], [])
+                saved = restored.get("/api/automation/event-archives").json["archives"][0]
+                self.assertEqual((saved["id"], saved["expires_at"]),
+                                 (archive["id"], archive["expires_at"]))
+                self.assertEqual(
+                    restored.get(f"/api/automation/event-archives/{archive['id']}").json["events"][0]["payload"],
+                    {"value": "archived"},
+                )
+            finally:
+                app.config["DATABASE"] = original_database
 
     def test_signed_webhook_starts_one_run_per_event(self):
         report_id = self.report()

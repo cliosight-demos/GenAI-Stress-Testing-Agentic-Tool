@@ -46,7 +46,7 @@ This receiver targets **A2A 1.0.0 JSON-RPC**, not the 0.3 method names or the
   `stress-test-reporting` skill.
 - `POST /a2a` accepts `Content-Type: application/json`,
   `A2A-Version: 1.0`, and `Authorization: Bearer <report token>`.
-- `SendMessage` validates and stores one structured metrics Data Part.
+- `SendMessage` validates and stores one structured reporting Data Part.
 - `GetTask` retrieves the completed A2A task and its Markdown artifact for
   the configured owner only. The same dedicated token is accepted for these
   two reporting-scope operations; it grants no access to other app routes or
@@ -63,13 +63,55 @@ exact schema documented in
 `token_usage: null` means unavailable and is rendered as “unavailable”, never
 as zero.
 
+Schema v1 contains aggregates only. Schema v2 explicitly includes the
+completed run records, including source rules, applicable test cases or facts,
+prompts, model responses and verdicts. The receiver checks the case
+fingerprints and that the records match the reported metrics, then stores them
+in the dedicated private database. The completed task exposes a JSON details
+artifact through authenticated `GetTask` as well as the Markdown summary.
+Schema v3 contains all records from one completed run and validates their
+run ID, aggregate metrics and completion day. Sending details requires
+explicit configuration or confirmation; existing v1/v2 clients remain supported.
+When registered by the host app, every accepted submission is also converted
+into an owner-scoped SQLite dataset on the Reports page, named
+`GenAI stress test results - YYYY-MM-DD.csv`. For v3 this is the local
+calendar date of the latest completed record. Older v1/v2 groups use the UTC
+`period_end` date; a multi-day aggregate is placed on its end date. A detailed
+submission contributes one row per target result, with queryable run, rule,
+language, type, model, pass/fail and latency columns. Source rules, prompts,
+responses, JSON test cases and verdicts, and the complete original record
+are retained in each row. A v1 submission contributes one aggregate row
+without invented test details.
+
+Each v3 run also creates one owner-scoped snapshot report linked to that day's
+dataset, with the recorded rule difficulty, target model and latest completion
+timestamp (including its time-zone offset) in its name. Runs without recorded
+difficulty are labeled Unspecified; mixed levels are labeled Mixed. The run ID
+remains in the report data, and distinct runs can have the same displayed name. Existing report names are not
+changed automatically. Repeated identical submissions do not duplicate rows or reports;
+if a report was deleted, a retry recreates it. A modified report or a report
+linked to a different dataset causes the retry to fail rather than overwrite it.
+A name conflict, incompatible
+dataset schema, partial previously imported group, unsaved dataset working
+copy, or dataset above 5 MB fails explicitly. If importing fails, the original
+submission remains in the private A2A store; correct the issue and retry the
+same submission. The standalone Blueprint only creates datasets when its
+host supplies the import callback. Dataset creation and updates publish the
+normal application events and can trigger configured workflows.
+
+Existing A2A history can be backfilled by calling
+`backfill_stress_test_reports(owner_id)` inside the configured host app's
+application context. Backfill is idempotent and preserves the original
+history; it can append missing submissions to an existing daily dataset.
+The separate A2A report-list view remains available for artifact inspection.
+
 ## Historical comparison
 
-For a daily submission (`period_start == period_end`), the report compares
+For a v1/v2 daily submission (`period_start == period_end`), the report compares
 only prior daily rows with the same configured owner, exact `workload` value
 (the schema's available workload fingerprint), and exact `model` value.
-There is no generated-test content in this payload, so the receiver does not
-infer aliases or compare underlying PRD/test content. Date-only periods are
+The workload identifier is used for comparisons; the receiver does not
+infer aliases. Date-only periods are
 interpreted as UTC calendar days. For duplicate matching reports on one day,
 the latest stored row wins, with `task_id` as a deterministic tie-breaker.
 
@@ -95,6 +137,8 @@ Comparisons are computed once when a new task is inserted and stored with
 that task's artifact. Idempotent retries return the original task and
 artifact even if newer historical rows have since arrived; existing rows and
 artifacts are not rewritten.
+V3 full-run comparisons are unavailable because different runs can contain
+different case sets; compare only reviewed, matching benchmark cases.
 
 Database uniqueness on `(owner_id, run_id)` makes identical submissions
 idempotent and returns the original task/artifact. A different payload for an
@@ -111,16 +155,22 @@ task and artifact at capacity.
 
 The receiver performs bounded validation, deterministic formatting, and
 parameterized SQLite persistence only. It never emails, calls a model, runs
-tests, or executes submitted code. Input is capped at 16 KiB; the report
-schema has bounded identifiers and metric values. SQLite writes use
+tests, or executes submitted code. Aggregate-only input is capped at 16 KiB;
+detailed input is capped at 256 KiB and 100 records. The report schema has
+bounded identifiers and metric values. SQLite writes use
 transactions and a uniqueness constraint.
 
 The receiver and sender have a focused local integration test, but the A2A
 TCK has not been run. Therefore this is **not a claim of A2A conformance**.
-Reports live in a separate SQLite database and are not included in backups of
-the main application database. Operators must back up and restore this
-reporting database separately and coordinate it with application backups.
+The datasets are stored in the main application's SQLite database and are
+included in its supported dataset backups. A2A task history and artifacts
+remain in a separate SQLite database and are not included in backups of the
+main application database. Operators must back up and restore the reporting
+database separately and coordinate it with application backups.
 Losing or restoring it to an older point loses report artifacts/history;
 historical comparisons remain unavailable where the required daily rows are
 missing. The stress project's `report-metrics` command can generate aggregate
-documents from new completed-run records; sending them remains explicit.
+or explicitly requested v2 detailed documents. V3 delivery can be enabled
+automatically or triggered explicitly; see the sender guide. The receiver must be configured and restarted
+before the host application exposes its Agent Card; test-only integration
+does not enable the receiver in an already running process.

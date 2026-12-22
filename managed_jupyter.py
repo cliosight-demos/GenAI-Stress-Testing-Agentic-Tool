@@ -5,6 +5,7 @@ This is a best-effort Python policy check, not an execution sandbox.
 
 import argparse
 import json
+import os
 import struct
 import sys
 from pathlib import Path
@@ -91,25 +92,39 @@ class CheckedKernelConnection(ZMQChannelsWebsocketConnection):
 
 
 class CheckedKernelSpecManager(KernelSpecManager):
-    """Expose only the Python kernel associated with this server interpreter."""
+    """Expose the server interpreter and an explicitly configured GenAI interpreter."""
 
     def find_kernel_specs(self):
-        return {"python3": str(Path(sys.prefix) / "share" / "jupyter" / "kernels" / "python3")}
+        resource_dir = str(Path(sys.prefix) / "share" / "jupyter" / "kernels" / "python3")
+        return {name: resource_dir for name in configured_kernels()}
 
     def get_kernel_spec(self, kernel_name):
-        if kernel_name != "python3":
+        kernels = configured_kernels()
+        if kernel_name not in kernels:
             raise NoSuchKernel(kernel_name)
         return KernelSpec(
-            argv=[sys.executable, "-m", "ipykernel_launcher", "-f", "{connection_file}"],
-            display_name="Python 3 (Cliosight checked)",
+            argv=[kernels[kernel_name], "-m", "ipykernel_launcher", "-f", "{connection_file}"],
+            display_name=("Python 3 (Cliosight checked)" if kernel_name == "python3"
+                          else "Cliosight GenAI (checked)"),
             language="python",
-            resource_dir=self.find_kernel_specs()["python3"],
+            resource_dir=self.find_kernel_specs()[kernel_name],
         )
+
+
+def configured_kernels():
+    kernels = {"python3": sys.executable}
+    value = os.environ.get("CLIOSIGHT_GENAI_PYTHON")
+    if value:
+        executable = Path(value).expanduser()
+        if not executable.is_absolute() or not executable.is_file() or not os.access(executable, os.X_OK):
+            raise ValueError("CLIOSIGHT_GENAI_PYTHON must be an absolute path to an executable Python interpreter.")
+        kernels["cliosight-genai"] = str(executable)
+    return kernels
 
 
 class CheckedMappingKernelManager(MappingKernelManager):
     async def start_kernel(self, *, kernel_id=None, path=None, **kwargs):
-        if kwargs.get("kernel_name", "python3") != "python3":
+        if kwargs.get("kernel_name", "python3") not in configured_kernels():
             raise HTTPError(400, "Only the checked Python kernel is available.")
         return await super().start_kernel(kernel_id=kernel_id, path=path, **kwargs)
 
@@ -128,6 +143,10 @@ def main():
     root = args.root.resolve(strict=True)
     if not root.is_dir() or not 1 <= args.port <= 65535:
         parser.error("Provide an existing root directory and a valid port.")
+    try:
+        configured_kernels()
+    except ValueError as exc:
+        parser.error(str(exc))
 
     from jupyterlab.labapp import LabApp
 

@@ -46,7 +46,7 @@ _TABLES = {
     "report_links": ({"id", "owner_id", "name", "url"}, set()),
     "reports": ({"id", "owner_id", "name", "content"},
                 {"source_dataset_id", "share_token", "allow_public_sql", "saved_sql",
-                 "share_expires_at", "source_backend"}),
+                 "share_expires_at", "source_backend", "stress_run_id"}),
     "automation_configs": (
         {"id", "owner_id", "kind", "name", "config_json", "created_at", "updated_at"},
         {"enabled"},
@@ -60,7 +60,7 @@ _TABLES = {
     ),
     "automation_events": (
         {"id", "owner_id", "event_type", "source", "payload_json", "dedupe_key",
-         "runs_queued", "created_at"}, set(),
+         "runs_queued", "created_at"}, {"archive_id", "archived_at", "archive_expires_at"},
     ),
     "automation_runs": (
         {"id", "owner_id", "workflow_config_id", "workflow_name", "trigger_id",
@@ -1231,6 +1231,26 @@ def _validate_document(document: object, files: dict[str, bytes], manifest: dict
     configs = _unique_ids(document["automation_configs"], "automation_configs")
     triggers = _unique_ids(document["workflow_triggers"], "workflow_triggers")
     events = _unique_ids(document["automation_events"], "automation_events")
+    archive_times = {}
+    for event in document["automation_events"]:
+        archive_id = event.get("archive_id")
+        archived_at = event.get("archived_at")
+        expires_at = event.get("archive_expires_at")
+        if archive_id is None and archived_at is None and expires_at is None:
+            continue
+        if not isinstance(archive_id, str) or not re.fullmatch(r"[0-9a-f]{32}", archive_id):
+            raise BackupVerificationError("Event archive metadata is invalid.")
+        for value in (archived_at, expires_at):
+            _validate_timestamp(value)
+            parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+            if parsed.utcoffset() != timezone.utc.utcoffset(parsed) or parsed.isoformat() != value:
+                raise BackupVerificationError("Event archive timestamps must use canonical UTC.")
+        if expires_at <= archived_at:
+            raise BackupVerificationError("Event archive expiry must follow its creation.")
+        times = (archived_at, expires_at)
+        if archive_id in archive_times and archive_times[archive_id] != times:
+            raise BackupVerificationError("Event archive timestamps are inconsistent.")
+        archive_times[archive_id] = times
     for item in datasets:
         for field in ("stored_content_file", "live_content_file"):
             name = item.get(field)

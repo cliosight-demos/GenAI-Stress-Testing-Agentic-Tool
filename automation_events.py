@@ -645,7 +645,9 @@ def fail_interrupted_runs(connection: sqlite3.Connection, host: str,
 
 
 def prune_events(connection: sqlite3.Connection, keep_days: int = 30) -> None:
+    now = utc_now()
     connection.execute(
-        "DELETE FROM automation_events WHERE created_at < ?",
-        (stamp(utc_now() - timedelta(days=keep_days)),),
+        "DELETE FROM automation_events WHERE (archive_id IS NULL AND created_at < ?) "
+        "OR (archive_id IS NOT NULL AND archive_expires_at <= ?)",
+        (stamp(now - timedelta(days=keep_days)), stamp(now)),
     )

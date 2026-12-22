@@ -3,6 +3,7 @@
 Integrate explicitly with ``register_a2a_reporting``; this module has no
 application import, startup hook, email delivery, or execution side effects.
 """
+import hashlib
 import hmac
 import ipaddress
 import json
@@ -19,7 +20,8 @@ from urllib.parse import urlsplit
 from flask import Blueprint, Response, current_app, request
 
 
-MAX_BODY_BYTES = 16_384
+MAX_METRICS_BYTES = 16_384
+MAX_BODY_BYTES = 262_144
 MAX_TASKS_PER_OWNER = 1_000
 SCHEMA_VERSION = 1
 SKILL_ID = "stress-test-reporting"
@@ -101,6 +103,109 @@ def validate_metrics(payload):
     return payload
 
 
+def validate_report(payload):
+    """Validate aggregate metrics or a detailed completed-run document."""
+    if not isinstance(payload, dict) or payload.get("schema_version") not in (2, 3):
+        return validate_metrics(payload)
+    if type(payload.get("schema_version")) is not int or set(payload) != REQUIRED_METRIC_FIELDS | {"records"}:
+        raise MetricsValidationError("Detailed report must contain metrics and records")
+    metrics = {key: payload[key] for key in REQUIRED_METRIC_FIELDS}
+    metrics["schema_version"] = 1
+    validate_metrics(metrics)
+    records = payload["records"]
+    if not isinstance(records, list) or not 1 <= len(records) <= 100 or len(records) != metrics["test_count"]:
+        raise MetricsValidationError("Detailed report requires one record per test")
+    group = None
+    latencies = []
+    failures = 0
+    completed = []
+    for record in records:
+        if not isinstance(record, dict):
+            raise MetricsValidationError("Invalid detailed record")
+        spec = record.get("case_spec")
+        verdict = record.get("verdict")
+        difficulty = record.get("rule_difficulty")
+        if (difficulty is not None and difficulty not in ("easy", "medium", "hard", "custom")) or (
+            isinstance(spec, dict) and spec.get("rule_difficulty") != difficulty
+        ):
+            raise MetricsValidationError("Invalid detailed rule difficulty")
+        if (
+            not isinstance(spec, dict)
+            or not isinstance(spec.get("rule"), str) or not spec["rule"]
+            or not isinstance(spec.get("checks"), list)
+            or not isinstance(record.get("prompt"), str)
+            or not isinstance(record.get("system"), str)
+            or not isinstance(record.get("response"), str)
+            or spec.get("prompt") != record["prompt"]
+            or spec.get("system") != record["system"]
+            or spec.get("temperature") != record.get("temperature")
+            or spec.get("seed") != record.get("seed")
+            or not isinstance(verdict, dict) or type(verdict.get("pass")) is not bool
+            or record.get("target") != metrics["model"]
+        ):
+            raise MetricsValidationError("Invalid detailed record or case specification")
+        fingerprint = hashlib.sha256(
+            json.dumps(spec, sort_keys=True, ensure_ascii=True).encode("utf-8")
+        ).hexdigest()
+        if record.get("case_fingerprint") != fingerprint:
+            raise MetricsValidationError("Detailed case fingerprint does not match")
+        labels = [record.get(name) for name in ("rule_id", "lang", "kind", "target")]
+        run_id = record.get("run_id")
+        if any(not isinstance(value, str) or not value for value in labels) or not isinstance(run_id, str):
+            raise MetricsValidationError("Detailed record is missing run identifiers")
+        if not RUN_ID_PATTERN.fullmatch(run_id):
+            raise MetricsValidationError("Invalid detailed run ID")
+        try:
+            instant = datetime.fromisoformat(record["completed_at"])
+            if instant.utcoffset() is None:
+                raise ValueError("timezone is required")
+            day = instant.astimezone(timezone.utc).date().isoformat()
+            completed.append(instant)
+        except (KeyError, TypeError, ValueError):
+            raise MetricsValidationError("Invalid detailed completion time")
+        key = (run_id, *labels, fingerprint, day)
+        if group is None:
+            group = key
+        elif payload["schema_version"] == 2 and key != group:
+            raise MetricsValidationError("Detailed records must belong to one workload group")
+        if payload["schema_version"] == 3 and run_id != metrics["run_id"]:
+            raise MetricsValidationError("Detailed records must belong to the reported run")
+        latency = record.get("latency_ms")
+        if type(latency) not in (int, float) or not math.isfinite(latency) or not 0 <= latency <= 1_000_000_000:
+            raise MetricsValidationError("Invalid detailed latency")
+        latencies.append(latency)
+        failures += not verdict["pass"]
+    run_id, rule, language, kind, target, fingerprint, day = group
+    group_hash = hashlib.sha256(
+        json.dumps([run_id, rule, language, kind, target, fingerprint, day], ensure_ascii=True).encode()
+    ).hexdigest()
+    latencies.sort()
+    if payload["schema_version"] == 2:
+        identity_matches = (
+            metrics["run_id"] == "run:" + group_hash
+            and metrics["workload"] == "%s:%s:%s:%s" % (rule, language, kind, fingerprint[:16])
+            and metrics["period_start"] == day and metrics["period_end"] == day
+        )
+    else:
+        local_day = max(completed).date().isoformat()
+        identity_matches = (metrics["workload"] == "complete-run"
+                            and metrics["period_start"] == local_day
+                            and metrics["period_end"] == local_day)
+    if (
+        not identity_matches or metrics["failure_count"] != failures
+        or not math.isclose(metrics["mean_latency_ms"], sum(latencies) / len(latencies))
+        or metrics["p95_latency_ms"] != latencies[math.ceil(0.95 * len(latencies)) - 1]
+    ):
+        raise MetricsValidationError("Detailed records do not match reported metrics")
+    return payload
+
+
+def _report_metrics(payload):
+    if payload["schema_version"] == 1:
+        return payload
+    return {key: 1 if key == "schema_version" else payload[key] for key in REQUIRED_METRIC_FIELDS}
+
+
 def _format_number(value):
     if type(value) is int:
         return str(value)
@@ -169,7 +274,7 @@ def _historical_comparison(connection, owner_id, payload):
     ).fetchall()
     for payload_json, created_at, task_id in rows:
         try:
-            historical = validate_metrics(json.loads(payload_json))
+            historical = _report_metrics(validate_report(json.loads(payload_json)))
             historical_day = date.fromisoformat(historical["period_start"])
         except (TypeError, ValueError, json.JSONDecodeError, RecursionError):
             continue
@@ -464,8 +569,9 @@ def _insert_or_get_task(database_path, owner_id, payload):
         ).fetchone()[0]
         if task_count >= MAX_TASKS_PER_OWNER:
             raise TaskCapacityError("Report storage capacity reached")
-        comparison = _historical_comparison(connection, owner_id, payload)
-        artifact = render_report(payload, comparison)
+        metrics = _report_metrics(payload)
+        comparison = None if payload["schema_version"] == 3 else _historical_comparison(connection, owner_id, metrics)
+        artifact = render_report(metrics, comparison)
         task_id = str(uuid.uuid4())
         created_at = datetime.now(timezone.utc).isoformat()
         connection.execute(
@@ -497,8 +603,8 @@ def _get_task(database_path, owner_id, task_id):
 
 
 def _task_response(row):
-    task_id, run_id, _payload, artifact_text, created_at = row
-    return {
+    task_id, run_id, payload_json, artifact_text, created_at = row
+    task = {
         "id": task_id,
         "contextId": task_id,
         "status": {
@@ -516,6 +622,14 @@ def _task_response(row):
         }],
         "metadata": {"run_id": run_id},
     }
+    payload = json.loads(payload_json)
+    if payload["schema_version"] in (2, 3):
+        task["artifacts"].append({
+            "artifactId": "details-" + task_id,
+            "name": "Stress-test run details",
+            "parts": [{"data": {"records": payload["records"]}, "mediaType": "application/json"}],
+        })
+    return task
 
 
 def _json_response(body, status=200, headers=None):
@@ -567,7 +681,16 @@ def _parse_request():
             parse_constant=_reject_nonfinite_json,
         )
     except (UnicodeDecodeError, json.JSONDecodeError, RecursionError, ValueError):
+        if length > MAX_METRICS_BYTES:
+            raise OverflowError("Request body exceeds limit")
         raise ValueError("Body must be valid UTF-8 JSON without duplicate keys")
+    if length > MAX_METRICS_BYTES:
+        try:
+            data = payload["params"]["message"]["parts"][0]["data"]
+        except (KeyError, IndexError, TypeError):
+            raise OverflowError("Request body exceeds limit")
+        if not isinstance(data, dict) or data.get("schema_version") not in (2, 3):
+            raise OverflowError("Request body exceeds limit")
     return payload
 
 
@@ -639,7 +762,7 @@ def _metrics_from_message(params):
         or part.get("mediaType") != "application/json"
     ):
         raise MetricsValidationError("Message must contain one application/json data Part")
-    return validate_metrics(part["data"])
+    return validate_report(part["data"])
 
 
 def _make_agent_card(public_base_url):
@@ -684,6 +807,7 @@ def register_a2a_reporting(
     submit_token,
     owner_id,
     public_base_url,
+    on_report=None,
 ):
     """Register A2A endpoints on an existing Flask app with explicit security config.
 
@@ -745,6 +869,14 @@ def register_a2a_reporting(
             row = _get_task(path, fixed_owner_id, task_id)
             if row is None:
                 return _json_response(_rpc_error(request_id, -32603, "Report task unavailable"))
+            if on_report is not None:
+                try:
+                    on_report(fixed_owner_id, metrics)
+                except (sqlite3.Error, ValueError):
+                    current_app.logger.exception("A2A report dataset import failed")
+                    return _json_response(_rpc_error(
+                        request_id, -32603, "Report saved, but dataset import failed; retry the submission"
+                    ))
             return _json_response({
                 "jsonrpc": "2.0",
                 "id": request_id,

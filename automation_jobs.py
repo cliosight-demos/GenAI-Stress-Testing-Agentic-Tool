@@ -18,6 +18,7 @@ from jsonschema import Draft202012Validator
 import summarization
 import external_api
 import account_integrity
+import stress_daily
 from automation_mail import ADDRESS_PATTERN, send_summary_email, send_table_email
 from data_preparation import prepare_ml_splits, prepare_rows, quality_summary
 
@@ -25,6 +26,8 @@ from data_preparation import prepare_ml_splits, prepare_rows, quality_summary
 COLUMNS = {"type": "array", "uniqueItems": True, "maxItems": 20,
            "items": {"type": "string", "minLength": 1}}
 PARAMETERS = {
+    "daily_easy_target": {"model": {"enum": list(stress_daily.TARGETS)}},
+    "daily_easy_report": {},
     "check_integrity": {
         "checks": {"type": "array", "minItems": 1, "uniqueItems": True,
                    "items": {"enum": list(account_integrity.CHECKS)}},
@@ -116,6 +119,8 @@ PARAMETERS = {
     },
 }
 REQUIRED = {
+    "daily_easy_target": ["model"],
+    "daily_easy_report": [],
     "check_integrity": ["checks"],
     "backup_account_database": [],
     "read_report": [], "read_dataset": [], "import_external_api": ["url"], "clean": [],
@@ -133,6 +138,8 @@ REQUIRED = {
     "summarize_table": [], "summarize_rows": [],
 }
 INPUTS = {
+    "daily_easy_target": set(),
+    "daily_easy_report": {f"target_{index}" for index in range(len(stress_daily.TARGETS))},
     "check_integrity": set(),
     "backup_account_database": set(),
     "read_report": {"report"}, "read_dataset": {"dataset_id"}, "import_external_api": set(),
@@ -149,6 +156,8 @@ INPUTS = {
     "summarize_table": {"table"}, "summarize_rows": {"table"},
 }
 OUTPUTS = {
+    "daily_easy_target": {"responses"},
+    "daily_easy_report": {"table", "report"},
     "check_integrity": {"result"},
     "backup_account_database": {"backup", "verification"},
     "read_report": {"table"}, "read_dataset": {"table"}, "import_external_api": {"table"},
@@ -635,6 +644,10 @@ def build_receivables(frame: pd.DataFrame, parameters: dict) -> tuple:
 
 def execute_job(operation: str, inputs: dict, parameters: dict, store: ArtifactStore,
                 client: Any, step: str, run_id: str) -> dict:
+    if operation == "daily_easy_target":
+        return {"responses": stress_daily.run_target(parameters["model"], store, step)}
+    if operation == "daily_easy_report":
+        return stress_daily.create_report(inputs, store, client, step)
     if operation == "check_integrity":
         result = client.check_integrity(parameters["checks"])
         if result["issues"]:

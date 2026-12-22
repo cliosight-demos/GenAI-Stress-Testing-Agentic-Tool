@@ -657,9 +657,9 @@ with app.app_context():
     store_dataset_table(own_id, own_csv)
     store_dataset_table(other_id, other_csv)
     connection.execute(
-        "INSERT INTO reports (owner_id, source_dataset_id, name, content, source_backend) "
-        "VALUES (?, ?, ?, ?, ?)",
-        (1, mysql_id, "fixture-report", "alice report", "mysql"),
+        "INSERT INTO reports (owner_id, source_dataset_id, name, content, source_backend, stress_run_id) "
+        "VALUES (?, ?, ?, ?, ?, ?)",
+        (1, mysql_id, "fixture-report", "alice report", "mysql", "fixture-run"),
     )
     connection.execute(
         "INSERT INTO automation_configs (owner_id, kind, name, config_json, enabled) "
@@ -753,6 +753,7 @@ assert restored_dataset["storage_key"] is None
 assert restored_dataset["allow_public_sql"] == 0
 assert restored_report["owner_id"] == 9
 assert restored_report["source_backend"] == "sqlite"
+assert restored_report["stress_run_id"] == "fixture-run"
 assert restored_config["enabled"] == 0
 assert tuple(restored_trigger) == (0, None, None)
 assert restored_run["status"] == "cancelled"

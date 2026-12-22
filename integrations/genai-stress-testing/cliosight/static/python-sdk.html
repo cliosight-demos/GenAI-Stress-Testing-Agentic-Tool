@@ -1,0 +1,107 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Python SDKs | GenAI stress testing</title>
+  <style>
+    :root { color-scheme: light; font-family: system-ui, sans-serif; }
+    :root[data-theme="dark"] { color-scheme: dark; }
+    body { max-width: 960px; margin: 2rem auto; padding: 0 1.25rem; line-height: 1.6; }
+    pre { padding: 1rem; border: 1px solid #888; border-radius: .5rem; overflow-x: auto; }
+    dt { font-weight: 600; margin-top: 1rem; }
+    dd { margin-left: 1.25rem; }
+    a { color: light-dark(#0759a5, #83bfff); }
+  </style>
+  <script>
+    // Light unless dark was chosen with the main page's toggle.
+    document.documentElement.dataset.theme =
+      localStorage.getItem("cliosight-genai-theme") === "dark" ? "dark" : "light";
+  </script>
+</head>
+<body>
+  <nav aria-label="SDK navigation"><a href="/">GenAI stress testing</a> &middot;
+    <a href="http://127.0.0.1:5000/python-sdk">Cliosight reporting SDK (default local port)</a></nav>
+  <h1>Python SDKs: saved tests to final scoreboard</h1>
+  <p><a href="/python-sdk/scoreboard.ipynb" download>Download the two-client scoreboard notebook</a>.
+    Its default output is synthetic and clearly labelled. No HTTP, model calls, credits,
+    login, report creation or scheduling occur until explicitly enabled.</p>
+
+  <h2>Setup</h2>
+  <p>Use Python 3.11+ and, from the repository root, install the integration requirements:</p>
+  <pre><code>python -m pip install -r integrations/genai-stress-testing/requirements.txt</code></pre>
+  <p>The notebook locates the local repository so both <code>cliosight.sdk</code> and
+    <code>cliosight_client.py</code> are importable. These are local prototype APIs,
+    not published production SDKs. The notebook download requires the enclosing demo repository.</p>
+
+  <h2>GenAIStressClient: read-only HTTP methods</h2>
+  <pre><code>from cliosight.sdk import GenAIStressClient
+genai = GenAIStressClient("http://127.0.0.1:8765", timeout=30)
+catalog = genai.runs()
+# Choose IDs explicitly from catalog; no model is invoked.
+records = genai.read_run(run_id)
+rows = genai.scoreboard([records])</code></pre>
+  <dl>
+    <dt><code>metadata()</code></dt><dd>Server model configuration and supported languages.</dd>
+    <dt><code>runs()</code></dt><dd>Metadata for archived runs, newest first. Reads
+      <code>runs/history</code>, not the mutable UI preview. Empty means no archives, not failed tests.</dd>
+    <dt><code>read_run(run_id)</code></dt><dd>Original records with timestamps, verdicts,
+      fingerprints, case specifications and verification configuration. Missing runs raise HTTP errors;
+      invalid IDs and malformed data raise errors rather than returning an empty success.</dd>
+    <dt><code>scoreboard(runs, expected_cases=None)</code></dt><dd>Return report-ready table rows:
+      overall, model, language, kind, daily_model, model_language_kind, and response evidence.
+      Pass a list of record lists. Duplicate runs and responses are rejected.
+      Optional <code>expected_cases</code> maps every run ID to original
+      <code>[(rule_id, language, kind), ...]</code> triples. Without plans, coverage is unknown.
+      Do not derive a plan from observed responses.</dd>
+  </dl>
+  <p>The HTTP client permits loopback HTTP URLs only, disables proxies and redirects,
+    and does not mutate the UI configuration or start jobs.
+    <code>build_scoreboard</code> is also available as a standalone SDK function.</p>
+
+  <h2>Existing execution SDK</h2>
+  <pre><code>from cliosight.sdk import load_items, run, save_run, compare_runs
+items = load_items("reviewed-items.json")
+# Opt in separately: this invokes your configured target and verifier.
+records = run(items, langs=["en", "hi"], ground_answers=True,
+              checkpoint_path="runs/example-checkpoint.json")
+save_run(records, "runs/example.json")</code></pre>
+  <p>Configure every active provider explicitly for credit-free execution. New-case
+    generation still requires Copilot preflight; local Easy selections do not make generation
+    credit-free. Code checking requires the Docker sandbox. Human and AI case review are distinct.
+    Resuming requires identical cases, settings and evaluator implementation.
+    <code>compare_runs(before, after)</code> is for the same target and matching cases/settings,
+    not cross-model rankings. The read-only scoreboard notebook never calls <code>run</code>.</p>
+
+  <h2>CliosightClient: save the final scoreboard</h2>
+  <pre><code>from getpass import getpass
+import pandas as pd
+from cliosight_client import CliosightClient
+
+client = CliosightClient("http://127.0.0.1:5000")
+client.login(input("Username: "), getpass("Password: "))
+report = client.create_report("Scoreboard snapshot", pd.DataFrame(rows))
+saved = client.read_report(report["id"])
+print(report["url"])</code></pre>
+  <p><code>reports()</code> and <code>datasets()</code> list account resources.
+    <code>read_report(id_or_url)</code> and <code>read_dataset(dataset_id)</code> return DataFrames.
+    <code>create_report(name, frame, database_id="sqlite")</code> creates a new report and source
+    dataset, returning <code>id</code>, <code>dataset_id</code> and <code>url</code>.
+    Reads may return numeric values as strings. Each write creates a new snapshot, not an
+    updating dashboard, and can trigger account workflows. Credentials belong in hidden prompts,
+    never saved cells. The notebook verifies persisted counts and response JSON.</p>
+
+  <h2>Score interpretation</h2>
+  <p><strong>Score = passed answer/code responses / completed verified responses &times; 100.</strong>
+    Each code response counts once regardless of test count. Infrastructure errors and planned
+    missing responses are incomplete, not model failures. No completed responses means no score.
+    Entire absent runs cannot be inferred. Do not sum summary rows together.</p>
+  <p>Daily rows follow each record's local completion date; absent planned responses have unknown day.
+    Inspect <code>case_fingerprint</code>, <code>verification</code> and
+    <code>record_json</code> for case identity, sampling and evaluator settings.
+    AI verdicts and numeric-gate flags require human review. Historical records do not certify
+    case approval. Different cases, difficulty or verifier configurations are not fair model rankings;
+    tags do not establish immutable model versions.</p>
+  <p>Opening the notebook or these docs does not activate the pending daily schedule.</p>
+</body>
+</html>

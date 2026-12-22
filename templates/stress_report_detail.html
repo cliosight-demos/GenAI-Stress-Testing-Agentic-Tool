@@ -1,0 +1,28 @@
+{% extends "base.html" %}
+{% block title %}Stress-test report | Cliosight{% endblock %}
+{% block content %}
+<div class="page-heading"><div><p class="eyebrow">GENAI STRESS TEST</p><h1>Report details</h1></div></div>
+<p><a href="{{ url_for('stress_reports') }}">Back to stress-test reports</a></p>
+<section class="card">
+  <p>Received {{ created_at }} · {{ payload.model }} · {{ payload.workload }}</p>
+  <h2>Summary</h2><pre>{{ report }}</pre>
+  {% if payload.records is defined %}
+    {% for record in payload.records %}
+      <h2>{{ record.lang }} / {{ record.kind }}</h2>
+      <p>Target latency: {% if record.latency_ms is defined and record.latency_ms is number %}{{ record.latency_ms | round(2) }} ms{% else %}Unknown{% endif %} · Difficulty: {{ record.difficulty | default('Unknown', true) }}</p>
+      <details><summary>Verification and configuration</summary>
+        {% if record.verification is defined %}<pre>{{ record.verification | tojson(indent=2) }}</pre>{% else %}<p>Verification configuration was not recorded.</p>{% endif %}
+        <p>Target: {{ record.target | default('Unknown', true) }} · Temperature: {{ record.temperature if record.temperature is defined and record.temperature is not none else 'Unknown' }} · Seed: {{ record.seed if record.seed is defined and record.seed is not none else 'Unknown' }}</p>
+        {% if record.case_spec.target_options is defined %}<pre>{{ record.case_spec.target_options | tojson(indent=2) }}</pre>{% else %}<p>Target runtime options were not recorded.</p>{% endif %}
+        <p>Case fingerprint: {{ record.case_fingerprint | default('Unknown', true) }}</p>
+      </details>
+      <details><summary>Business rule</summary><pre>{{ record.case_spec.rule }}</pre></details>
+      <details><summary>Test cases or required facts</summary><pre>{{ record.case_spec.checks | tojson(indent=2) }}</pre></details>
+      <details><summary>Prompt and model response</summary><h3>System prompt</h3><pre>{{ record.system }}</pre><h3>Prompt</h3><pre>{{ record.prompt }}</pre><h3>Response</h3><pre>{{ record.response }}</pre></details>
+      <details open><summary>Verdict and actual results</summary><pre>{{ record.verdict | tojson(indent=2) }}</pre></details>
+    {% endfor %}
+  {% else %}
+    <p>This aggregate-only report does not include run details or source rules.</p>
+  {% endif %}
+</section>
+{% endblock %}

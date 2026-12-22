@@ -19,6 +19,7 @@ from jsonschema import ValidationError
 
 from automation import ROOT, WorkflowFailed, WorkflowPaused, WorkflowRunner, validate_definition
 from automation_jobs import ArtifactStore, local_summary
+import stress_daily
 
 
 class FakeClient:
@@ -79,6 +80,56 @@ class AutomationTests(unittest.TestCase):
 
     def tearDown(self):
         self.temporary.cleanup()
+
+    def test_daily_stress_workflow_reports_scores_and_incomplete_responses(self):
+        workflow = stress_daily.workflow()
+        validate_definition(workflow, {})
+        self.assertEqual(len(workflow["workflow_definition"]["steps"]), len(stress_daily.TARGETS) + 1)
+        store = ArtifactStore(self.directory / "daily")
+        inputs = {}
+        for index, model in enumerate(stress_daily.TARGETS):
+            rows = [{
+                "model": model, "language": language, "kind": kind, "status": "completed",
+                "passed": True, "error": "", "verifier": "local", "case_fingerprint": "case",
+                "run_id": "run", "completed_at": "today", "latency_ms": 1,
+                "case_review": "local", "integer_check": False,
+            } for language in stress_daily.LANGUAGES for kind in ("answer", "code")]
+            if index == 0:
+                rows[0].update(status="incomplete", passed=None, error="model unavailable")
+                rows[1]["passed"] = False
+            inputs[f"target_{index}"] = store.write_json(f"target-{index}.json", rows)
+        with self.assertRaisesRegex(RuntimeError, "1 responses incomplete"):
+            stress_daily.create_report(inputs, store, self.client, "score")
+        name, frame = self.client.reports_created[0]
+        self.assertIn("INCOMPLETE", name)
+        overall = frame.iloc[0]
+        self.assertEqual((overall["passed"], overall["completed"], overall["incomplete"]), (78, 79, 1))
+        self.assertEqual(overall["score_percent"], round(7800 / 79, 2))
+        missing = frame[(frame["row_type"] == "response") & (frame["status"] == "incomplete")]
+        self.assertEqual(missing.iloc[0]["error"], "model unavailable")
+        self.assertEqual(missing.iloc[0]["passed"], "")
+
+    def test_daily_stress_rejects_repeated_or_malformed_responses(self):
+        with self.assertRaisesRegex(ValueError, "manifest"):
+            stress_daily.validate_rows(stress_daily.TARGETS[0], [])
+
+    def test_daily_workflow_uses_target_results_to_create_snapshot(self):
+        def fake_target(model, store, step):
+            rows = [{
+                "model": model, "language": language, "kind": kind, "status": "completed",
+                "passed": True, "error": "", "verifier": "local", "case_fingerprint": "case",
+                "run_id": "run", "completed_at": "today", "latency_ms": 1,
+                "case_review": "local", "integer_check": False,
+            } for language in stress_daily.LANGUAGES for kind in ("answer", "code")]
+            return store.write_json(step + "-responses.json", rows)
+
+        runner = WorkflowRunner(self.client, self.directory)
+        with patch.object(stress_daily, "run_target", side_effect=fake_target):
+            result = runner.run(stress_daily.workflow(), {}, "daily-scores")
+        self.assertEqual(result["status"], "succeeded")
+        self.assertEqual(result["outputs"]["report"]["id"], 1)
+        overall = self.client.reports_created[0][1].iloc[0]
+        self.assertEqual((overall["passed"], overall["completed"], overall["score_percent"]), (80, 80, 100))
 
     def test_graph_and_parameter_validation_before_any_work(self):
         original = definition()

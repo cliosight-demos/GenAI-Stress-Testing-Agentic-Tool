@@ -1,0 +1,1079 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Cliosight | GenAI stress testing</title>
+  <style>
+    :root {
+      color-scheme: light;
+      --ink: #171717;
+      --muted: #4b4b4b;
+      --line: #444;
+      --surface: #fff;
+      --soft: #fafafa;
+      --lime: #d9ff43;
+      --danger: #a51d2d;
+      --success: #176b3a;
+      --button-text: #fff;
+      --warning: #334c70;
+      --hover-ink: #171717;
+      --mono: "Roboto Mono", ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace;
+    }
+    :root[data-theme="dark"] {
+      color-scheme: dark;
+      --ink: #f3f4f6;
+      --muted: #c1c7d0;
+      --line: #687385;
+      --surface: #111827;
+      --soft: #1f2937;
+      --danger: #ff9aa5;
+      --success: #83d9a5;
+      --button-text: #111827;
+      --warning: #bfd2ff;
+    }
+    * { box-sizing: border-box; }
+    body {
+      min-width: 320px;
+      margin: 0;
+      color: var(--ink);
+      background: var(--surface);
+      font: 16px/1.8 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+    }
+    :is(a, button, summary, input, select, textarea):focus-visible { outline: 2px solid currentColor; outline-offset: 4px; }
+    header {
+      position: sticky;
+      top: 0;
+      z-index: 10;
+      display: flex;
+      align-items: center;
+      min-height: 72px;
+      gap: 16px;
+      padding: 12px clamp(20px, 4vw, 48px);
+      border-bottom: 1px solid var(--line);
+      background: var(--surface);
+    }
+    .brand { display: inline-flex; align-items: center; gap: 10px; color: var(--ink); font-size: 22px; font-weight: 720; letter-spacing: -.8px; text-decoration: none; }
+    .brand-mark { display: grid; place-items: center; width: 30px; height: 30px; border-radius: 6px; background: var(--ink); color: var(--surface); font: 28px/1 var(--mono); }
+    .header-actions { display: flex; align-items: center; justify-content: flex-end; flex-wrap: wrap; gap: 10px; margin-left: auto; }
+    .button-link {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      min-height: 46px;
+      padding: 9px 17px;
+      border: 1px solid var(--ink);
+      border-radius: 5px;
+      background: var(--ink);
+      color: var(--button-text);
+      font-weight: 600;
+      line-height: 1.6;
+      text-decoration: none;
+      transition: background .15s, color .15s;
+    }
+    .button-link:hover { background: var(--lime); color: var(--hover-ink); }
+    .page-intro, .models, .toolbar, .target-wrap, .layout { width: min(1120px, calc(100% - 2rem)); margin-right: auto; margin-left: auto; }
+    .page-intro { padding: 38px 0 30px; border-bottom: 1px solid var(--line); }
+    .kicker { margin: 0 0 16px; color: var(--ink); font: 14px/1.7 var(--mono); letter-spacing: .035em; text-transform: uppercase; }
+    h1, h2, h3 { color: var(--ink); font-weight: 650; letter-spacing: -.035em; line-height: 1.2; }
+    h1 { margin: 0 0 20px; font-size: clamp(42px, 5vw, 72px); letter-spacing: -.06em; }
+    .lede { max-width: 660px; margin: 0; color: var(--muted); font-size: 18px; line-height: 1.8; }
+    .models { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 26px; margin-top: 28px; }
+    .card, .panel, aside { min-width: 0; border: 1px solid var(--line); border-radius: 6px; background: var(--surface); }
+    .card { padding: 22px; }
+    .card h2 { margin: 0 0 12px; font-size: 22px; }
+    .role { margin: 0 0 16px; color: var(--muted); font-size: 15px; line-height: 1.7; }
+    label { display: block; margin: 14px 0 6px; font-size: 14px; font-weight: 600; }
+    select, input, textarea, button { font: inherit; }
+    select, input, textarea {
+      display: block;
+      width: 100%;
+      min-width: 0;
+      padding: 9px 11px;
+      border: 1px solid var(--line);
+      border-radius: 5px;
+      background: var(--surface);
+      color: var(--ink);
+      line-height: 1.6;
+    }
+    select, input { height: 46px; }
+    textarea { min-height: 12rem; resize: vertical; }
+    .row { display: grid; grid-template-columns: 1fr 1.4fr; gap: 12px; }
+    .hint { min-height: 1.4rem; margin: 8px 0 0; color: var(--muted); font-size: 14px; }
+    .hint.warn { color: var(--warning); }
+    .hint.ok, .pass { color: var(--success); }
+    .toolbar { display: flex; align-items: center; justify-content: flex-end; flex-wrap: wrap; gap: 12px; margin-top: 24px; margin-bottom: 24px; }
+    button {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      min-height: 46px;
+      padding: 9px 17px;
+      border: 1px solid var(--ink);
+      border-radius: 5px;
+      background: var(--ink);
+      color: var(--button-text);
+      font-weight: 600;
+      line-height: 1.6;
+      cursor: pointer;
+      transition: background .15s, color .15s;
+    }
+    button:hover { background: var(--lime); color: var(--hover-ink); }
+    button.secondary { border-color: var(--line); background: var(--surface); color: var(--ink); }
+    button.secondary:hover { border-color: var(--ink); background: var(--lime); }
+    button:disabled { opacity: 0.55; cursor: wait; }
+    .layout { display: grid; grid-template-columns: minmax(0, 1.5fr) minmax(280px, .8fr); gap: 26px; margin-bottom: 2rem; }
+    .panel { padding: 22px; }
+    .layout .toolbar { width: 100%; margin-right: 0; margin-left: 0; }
+    .steps { display: flex; justify-content: flex-end; flex-wrap: wrap; gap: 8px; margin-bottom: 20px; }
+    .steps button[aria-selected="true"] { border-color: var(--ink); background: var(--ink); color: var(--button-text); }
+    .steps button[aria-selected="true"]:hover { background: var(--lime); color: var(--hover-ink); }
+    .target-wrap { margin-top: 26px; margin-bottom: 20px; color: var(--muted); font-size: 14px; }
+    .item, .result { padding: 14px 0; border-top: 1px solid var(--line); }
+    .item h3 { margin: 0; font-size: 18px; }
+    .meta { color: var(--muted); font-size: 14px; }
+    .pass, .fail { font-weight: 650; }
+    .fail { color: var(--danger); }
+    ul { margin: 8px 0 0; padding-left: 24px; }
+    pre, .markdown {
+      white-space: pre-wrap;
+      word-break: break-word;
+      font: 14px/1.85 var(--mono);
+    }
+    pre {
+      max-width: 100%;
+      margin: 24px 0;
+      padding: 22px;
+      overflow: auto;
+      border-radius: 6px;
+      background: #191b1a;
+      color: #f5f5f0;
+    }
+    aside { min-height: 16rem; padding: 22px; }
+    aside h2 { margin: 0 0 12px; font-size: 22px; }
+    #log { max-height: 32rem; margin: 0; overflow: auto; }
+    table { width: 100%; margin: 12px 0 20px; border-collapse: collapse; font-size: 14px; }
+    th, td { padding: 12px; border-bottom: 1px solid var(--line); text-align: left; vertical-align: top; }
+    th { font-weight: 650; }
+    .status { order: -1; margin-right: auto; color: var(--muted); font-size: 14px; }
+    .check { display: flex; align-items: flex-start; gap: 8px; font-size: 14px; }
+    .check input { width: 17px; height: 17px; margin: 4px 0 0; accent-color: var(--ink); }
+    .hidden { display: none; }
+    @media (max-width: 800px) {
+      .models, .layout, .row { grid-template-columns: 1fr; }
+      .models, .layout { gap: 16px; }
+      h1 { font-size: clamp(38px, 9vw, 56px); }
+      .page-intro { padding-block: 30px 24px; }
+      .card, .panel, aside { padding: 18px; }
+    }
+    @media (max-width: 520px) {
+      .toolbar { align-items: center; }
+      .toolbar button { flex: 0 1 auto; }
+      .status { width: 100%; margin-right: 0; }
+    }
+  </style>
+  <script>
+    document.documentElement.dataset.theme =
+      localStorage.getItem("cliosight-genai-theme") === "dark" ? "dark" : "light";
+  </script>
+</head>
+<body>
+  <header>
+    <a class="brand" href="/" aria-label="Cliosight home"><span class="brand-mark" aria-hidden="true">+</span>cliosight</a>
+    <div class="header-actions">
+      <button id="theme-toggle" class="secondary" type="button" aria-pressed="false">Switch to dark mode</button>
+      <a class="button-link" href="/python-sdk">Open Python SDK docs</a>
+    </div>
+  </header>
+  <section class="page-intro">
+    <p class="kicker">Multilingual reliability bench (GHCI 2027 Hackathon)</p>
+    <h1>GenAI stress testing</h1>
+    <p class="lede">Choose a rule level, then select models before generating tests.</p>
+    <label for="rule-difficulty">Rule difficulty</label>
+    <select id="rule-difficulty">
+      <option value="custom">Existing rules — unrestricted choices</option>
+      <option value="easy">Easy — local Ollama models</option>
+      <option value="medium">Medium — Copilot models</option>
+      <option value="hard">Hard — Copilot models</option>
+    </select>
+    <p class="meta">Changing levels loads recommended models. Easy uses local models; Medium and Hard use Copilot. Copilot preflight is required for new cases at every level and can use credits. Previously generated cases do not change.</p>
+    <button id="recommended" class="secondary" type="button">Use recommended models</button>
+    <p id="level-status" class="hint" role="status"></p>
+  </section>
+
+  <section class="models">
+    <article class="card">
+      <h2>Adversary</h2>
+      <p class="role">Stage 1 drafter. Writes facts, questions, tasks, and executable tests. A fast model is enough.</p>
+      <label for="adversary-choice">Model</label>
+      <select id="adversary-choice"></select>
+      <div id="adversary-custom" class="row hidden">
+        <div>
+          <label for="adversary-provider">Provider</label>
+          <select id="adversary-provider"></select>
+        </div>
+        <div>
+          <label for="adversary-model">Model id</label>
+          <input id="adversary-model" spellcheck="false" placeholder="qwen3:8b">
+        </div>
+      </div>
+      <p id="adversary-hint" class="hint"></p>
+    </article>
+    <article class="card">
+      <h2>Critic</h2>
+      <p class="role">Stage 2 checks the draft against the source rule. It may correct defects, not invent a better rule.</p>
+      <label for="critic-choice">Model</label>
+      <select id="critic-choice"></select>
+      <div id="critic-custom" class="row hidden">
+        <div>
+          <label for="critic-provider">Provider</label>
+          <select id="critic-provider"></select>
+        </div>
+        <div>
+          <label for="critic-model">Model id</label>
+          <input id="critic-model" spellcheck="false" placeholder="gpt-4.1">
+        </div>
+      </div>
+      <p id="critic-hint" class="hint"></p>
+    </article>
+    <article class="card">
+      <h2>Verifier</h2>
+      <p class="role">Checks whether an answer contains the required facts. Code is executed separately. The optional dispute audit can only flag disagreement.</p>
+      <label for="verifier-choice">Model</label>
+      <select id="verifier-choice"></select>
+      <div id="verifier-custom" class="row hidden">
+        <div>
+          <label for="verifier-provider">Provider</label>
+          <select id="verifier-provider"></select>
+        </div>
+        <div>
+          <label for="verifier-model">Model id</label>
+          <input id="verifier-model" spellcheck="false" placeholder="claude-sonnet-4-5">
+        </div>
+      </div>
+      <p id="verifier-hint" class="hint"></p>
+      <label for="dispute-choice">Dispute audit</label>
+      <select id="dispute-choice"></select>
+      <div id="dispute-custom" class="row hidden">
+        <div>
+          <label for="dispute-provider">Provider</label>
+          <select id="dispute-provider"></select>
+        </div>
+        <div>
+          <label for="dispute-model">Model id</label>
+          <input id="dispute-model" spellcheck="false" placeholder="phi4">
+        </div>
+      </div>
+      <p id="dispute-hint" class="hint"></p>
+    </article>
+  </section>
+
+  <section class="target-wrap card">
+    <h2>Target under test</h2>
+    <p class="role">One target at a time; there is no target queue. Use a downloaded Ollama model or a signed-in GitHub Copilot model.</p>
+    <label for="target-choice">Model</label>
+    <select id="target-choice"></select>
+    <div id="target-custom" class="row hidden">
+      <div>
+        <label for="target-provider">Provider</label>
+        <select id="target-provider"></select>
+      </div>
+      <div>
+        <label for="target-model">Model id</label>
+        <input id="target-model" spellcheck="false" placeholder="aya-expanse:8b">
+      </div>
+    </div>
+    <p id="target-hint" class="hint"></p>
+    <p id="target-guidance" class="meta"></p>
+  </section>
+  <div class="toolbar">
+    <button id="save" type="button">Save model choices</button>
+    <button id="mocks" class="secondary" type="button">Use mock pipeline models</button>
+    <span id="save-status" class="status"></span>
+  </div>
+
+  <div class="layout">
+    <main class="panel">
+      <div class="steps" role="tablist">
+        <button type="button" data-step="generate" aria-selected="true">1 Generate</button>
+        <button type="button" data-step="review" aria-selected="false">2 Review</button>
+        <button type="button" data-step="run" aria-selected="false">3 Run</button>
+        <button type="button" data-step="report" aria-selected="false">4 Report</button>
+      </div>
+      <fieldset><legend>Languages for generation, review and runs</legend><div id="run-languages"></div></fieldset>
+      <p class="meta">English and Hindi are selected for initial evaluation. Other languages remain available but have not yet been assessed to the same standard.</p>
+
+      <section id="step-generate">
+        <h2>Generate tests</h2>
+        <p class="meta">Before drafting, Copilot sends each rule to Claude Opus 5.5 and GPT-6.3 Astra for a mandatory preflight, even when pipeline models are mocks. This uses cloud credits. Confirmed objective corrections update the original rule; ambiguous or disputed rules stop the run. AI agreement is not a guarantee of correctness. Generating replaces the current draft. The mock drafter supports only the unchanged late-fee rule.</p>
+        <ul id="rules"></ul>
+        <p class="meta">The selected level chooses an editable example rule, not a measured test difficulty. Easy and medium are fictional exercises.</p>
+        <label for="rule-select">Rules to generate</label>
+        <select id="rule-select"></select>
+        <label for="rule-text">Selected rule text</label>
+        <textarea id="rule-text" rows="10" disabled></textarea>
+        <div class="toolbar"><button id="rule-save" type="button" disabled>Save rule text</button></div>
+        <p id="rule-status" class="meta">Select one rule to edit it.</p>
+        <p class="meta">Saving changes the source rule. Previously generated cases and approvals retain their existing snapshots; regenerate and review cases to use the edited rule. Editing may invalidate a matching deterministic reference.</p>
+        <label class="check"><input id="use-reference" type="checkbox"> Use the matching deterministic reference for facts and code cases</label>
+        <div class="toolbar"><button id="generate" type="button">Generate</button></div>
+      </section>
+
+      <section id="step-review" class="hidden">
+        <h2>Review</h2>
+        <p class="meta">Compare each selected language with the source rule and expected results. AI review is not native-speaker verification. Approve selected languages only after reviewing their translations and shared tests.</p>
+        <div id="items"></div>
+        <div class="toolbar"><button id="approve" type="button">Human approve selected languages</button><button id="ai-review" type="button">AI review selected languages</button></div>
+        <p class="meta">AI review sends the rule, cases and selected prompts to Claude Opus 5.5 through Copilot, consuming credits. AI approval is not human approval or proof of correctness.</p>
+      </section>
+
+      <section id="step-run" class="hidden">
+        <h2>Run harness</h2>
+        <p class="meta">Sends reviewed items to the target. Baseline answers receive the source rule unless blind mode is selected. The verifier model checks answers; code is executed, not judged by a model.</p>
+        <p class="meta">Easy uses local model roles; Medium and Hard use Copilot. Generating new cases at any level still requires Copilot preflight.</p>
+        <label class="check"><input id="blind-answers" type="checkbox"> Blind answer baseline (omit the source rule)</label>
+        <div class="row">
+          <div>
+            <label for="temperature">Temperature</label>
+            <input id="temperature" type="number" min="0" max="2" step="0.1" value="0">
+          </div>
+          <div>
+            <label for="seed">Seed</label>
+            <input id="seed" type="number" step="1" value="0">
+          </div>
+        </div>
+        <div class="toolbar">
+          <button id="run" type="button">Run</button>
+          <button id="fix" class="secondary" type="button">Re-run failures with source rule</button>
+        </div>
+        <p id="automatic-reporting" class="meta"></p>
+        <p id="score" class="meta"></p>
+        <div id="results"></div>
+        <details class="item">
+          <summary>Python SDK and Jupyter</summary>
+          <p><a href="/python-sdk">Python SDK documentation and final scoreboard notebook</a></p>
+          <p class="meta">Install the SDK from the integration directory with <code>python -m pip install -r requirements.txt</code>. In Jupyter, use <code>from cliosight.sdk import load_items, run, save_run, compare_runs</code>. See the integration README and the GenAI run-analysis notebook for a reviewed English/Hindi baseline, prompt-only retest and optional Cliosight reporting. Model calls and reporting may share the rule and responses with the configured provider or receiver.</p>
+        </details>
+        <div class="item">
+          <h3>Late-fee reference benchmark</h3>
+          <p class="meta">Runs reviewed code tasks against 29 illustrative reference cases, separately from the normal run. One target call per selected language; an external target may receive the prompts. No answer verifier is called.</p>
+          <fieldset>
+            <legend>Languages</legend>
+            <div id="reference-languages"></div>
+          </fieldset>
+          <label class="check" for="reference-confirm">
+            <input id="reference-confirm" type="checkbox">
+            <span>I reviewed each selected task and confirm it requests calculate_late_fee(balance, payment_missed), in that order, using the statement-date balance and a boolean missed-payment flag.</span>
+          </label>
+          <div class="toolbar"><button id="run-reference" type="button">Run reference benchmark</button></div>
+          <p id="reference-score" class="meta"></p>
+          <div id="reference-results"></div>
+        </div>
+      </section>
+
+      <section id="step-report" class="hidden">
+        <h2>Report</h2>
+        <div class="toolbar">
+          <button id="report" type="button">Write report</button>
+          <button id="agent" class="secondary" type="button">Agent run</button>
+        </div>
+        <p class="meta">Send completed run details, including source rules, test cases and model responses, to the configured local Cliosight A2A receiver. This is separate from the local report and requires a reporting token configured on the server.</p>
+        <label class="check"><input id="send-confirm" type="checkbox"> I want to send these detailed records to the local Cliosight receiver</label>
+        <div class="toolbar"><button id="send-report" type="button">Send detailed report to Cliosight</button></div>
+        <h3>Resumable agent loop</h3>
+        <p class="meta">Uses the selected languages. Candidate review pauses the loop; AI review is optional and is not human approval. Copilot roles send data to GitHub and consume credits. Re-select the opt-in on resume.</p>
+        <label class="check"><input id="loop-copilot" type="checkbox"> Allow Copilot cloud roles in this loop</label>
+        <label class="check"><input id="loop-auto-review" type="checkbox"> Automatically AI-review the candidate and continue</label>
+        <div class="toolbar">
+          <button id="agent-loop" type="button">Start loop</button>
+          <button id="agent-loop-review" type="button">AI review candidate</button>
+          <button id="agent-loop-resume" type="button">Resume loop</button>
+        </div>
+        <div id="report-view" class="markdown"></div>
+      </section>
+    </main>
+    <aside>
+      <h2>Activity</h2>
+      <pre id="log">Waiting.</pre>
+    </aside>
+  </div>
+
+  <script>
+    const state = { config: null, rule: null, localModels: [], localError: "" };
+    const roles = ["adversary", "critic", "verifier", "dispute", "target"];
+    const levelDefaults = {
+      easy: {
+        adversary: ["ollama", "qwen3.5:9b"], critic: ["ollama", "qwen3:8b"],
+        verifier: ["ollama", "phi4:latest"], dispute: ["off", "off"], target: ["ollama", "aya-expanse:8b"]
+      },
+      medium: {
+        adversary: ["copilot", "gemini-4-neon"], critic: ["copilot", "gpt-6.3-astra"],
+        verifier: ["copilot", "gemini-4-hydrogen"], dispute: ["off", "off"], target: ["copilot", "claude-sonnet-5.5"]
+      },
+      hard: {
+        adversary: ["copilot", "claude-sonnet-5.5"], critic: ["copilot", "gpt-6.3-astra"],
+        verifier: ["copilot", "gemini-4-hydrogen"], dispute: ["off", "off"], target: ["copilot", "gemini-4-carbon"]
+      }
+    };
+    const targetGuidance = {
+      "ollama|qwen3:8b": "Coding and multilingual candidate; the Easy English/Hindi run was small.",
+      "ollama|qwen3.5:9b": "General coding, reasoning and multilingual candidate; benchmark the selected languages.",
+      "ollama|qwen3.6:27b": "Larger local candidate; may require more memory and time.",
+      "ollama|aya-expanse:8b": "Multilingual candidate including Hindi; its model license is non-commercial.",
+      "ollama|frob/sarvam:30b": "Indian-language candidate with coding and reasoning capability; may be resource-intensive.",
+      "ollama|phi4:latest": "Local reasoning candidate; check language and code results independently.",
+      "ollama|gemma3:4b": "Smaller local general-purpose candidate; check language and code results independently.",
+      "ollama|nemotron-3-nano:4b": "Compact English and coding candidate; Hindi and other languages need evaluation.",
+      "ollama|a-kore/Arctic-Text2SQL-R1-7B:latest": "SQL specialist; general rule-following and multilingual results may differ.",
+      "ollama|cliosight-kannada-normalizer:evaluation": "Language specialist for non-commercial evaluation, not a general coding model.",
+      "ollama|cliosight-kannada-normalizer:local": "Language specialist; general coding and rule-following need separate evaluation.",
+      "copilot|auto": "Copilot chooses the underlying model, which may change between runs.",
+      "copilot|gemini-4-hydrogen": "General coding and reasoning candidate; language performance needs testing.",
+      "copilot|gemini-4-neon": "Coding and analytical-reasoning candidate; language performance needs testing.",
+      "copilot|gemini-4-carbon": "Deep-reasoning and coding candidate; may use more time and credits.",
+      "copilot|claude-sonnet-5.5": "General coding and reasoning candidate; language performance needs testing."
+    };
+
+    function levelProvider() {
+      return state.config.rule_difficulty === "easy" ? "ollama"
+        : ["medium", "hard"].includes(state.config.rule_difficulty) ? "copilot" : null;
+    }
+
+    async function loadLocalModels() {
+      state.localError = "";
+      try {
+        const data = await getJSON("/api/local-models");
+        state.localModels = data.models;
+        if (!state.localModels.length) state.localError = "No local Ollama models found. Download a model before running.";
+      } catch (error) {
+        state.localModels = [];
+        state.localError = "Could not load local models: " + error.message;
+      }
+    }
+
+    function levelChoices(role) {
+      const provider = levelProvider();
+      if (!provider) return state.config[role].choices;
+      let choices;
+      if (provider === "ollama") {
+        choices = state.localModels.map((name) => ({provider: "ollama", model: name, label: name + " (local)"}));
+      } else {
+        const all = roles.flatMap((name) => state.config[name].choices);
+        choices = [...new Map(all.filter((choice) => choice.provider === "copilot" &&
+          !(role === "target" && choice.model === "gpt-6.3-astra"))
+          .map((choice) => [choice.model, choice])).values()];
+      }
+      if (role === "dispute") choices.unshift({provider: "off", model: "off", label: "Off"});
+      return choices;
+    }
+
+    function esc(value) {
+      return String(value == null ? "" : value).replace(/[&<>"']/g, (ch) => ({
+        "&": "&amp;", "<": "&lt;", ">": "&gt;", "\"": "&quot;", "'": "&#39;"
+      }[ch]));
+    }
+
+    async function getJSON(url) {
+      const response = await fetch(url);
+      const data = await response.json();
+      if (!response.ok) throw new Error(data.error || response.statusText);
+      return data;
+    }
+
+    async function postJSON(url, body) {
+      const response = await fetch(url, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body)
+      });
+      const data = await response.json();
+      if (!response.ok) throw new Error(data.error || response.statusText);
+      return data;
+    }
+
+    function providers(select, role) {
+      select.innerHTML = "";
+      for (const [id, meta] of Object.entries(state.config.providers)) {
+        if (levelProvider() && id !== levelProvider()) continue;
+        const option = document.createElement("option");
+        option.value = id;
+        option.textContent = meta.label;
+        select.appendChild(option);
+      }
+    }
+
+    function fillRole(role) {
+      const info = state.config[role];
+      const select = document.getElementById(role + "-choice");
+      const provider = document.getElementById(role + "-provider");
+      providers(provider, role);
+      select.innerHTML = "";
+      let matched = false;
+      for (const choice of levelChoices(role)) {
+        const option = document.createElement("option");
+        option.value = choice.provider + "|" + choice.model;
+        option.textContent = choice.label + " · " + choice.model;
+        if (choice.provider === info.provider && choice.model === info.model) {
+          option.selected = true;
+          matched = true;
+        }
+        select.appendChild(option);
+      }
+      const custom = document.createElement("option");
+      custom.value = "custom";
+      custom.textContent = "Custom model id";
+      select.appendChild(custom);
+      if (!matched) {
+        select.value = "custom";
+        if (![...provider.options].some(option => option.value === info.provider)) {
+          const option = document.createElement("option");
+          option.value = info.provider;
+          option.textContent = "Unsupported: " + info.provider;
+          provider.appendChild(option);
+        }
+        provider.value = info.provider;
+        document.getElementById(role + "-model").value = info.model;
+      }
+      toggleCustom(role);
+      setHint(role);
+    }
+
+    function toggleCustom(role) {
+      const custom = document.getElementById(role + "-choice").value === "custom";
+      document.getElementById(role + "-custom").classList.toggle("hidden", !custom);
+    }
+
+    function readRole(role) {
+      const selected = document.getElementById(role + "-choice").value;
+      if (selected !== "custom") {
+        const parts = selected.split("|");
+        return { provider: parts[0], model: parts.slice(1).join("|") };
+      }
+      return {
+        provider: document.getElementById(role + "-provider").value,
+        model: document.getElementById(role + "-model").value.trim()
+      };
+    }
+
+    function setHint(role) {
+      const selection = readRole(role);
+      const hint = document.getElementById(role + "-hint");
+      if (role === "target") {
+        document.getElementById("target-guidance").textContent =
+          targetGuidance[selection.provider + "|" + selection.model] ||
+          "Check the selected model's language and coding performance on reviewed cases.";
+      }
+      hint.className = "hint";
+      if (selection.provider === "off") {
+        hint.textContent = "Off. This skips the optional dispute audit.";
+        return;
+      }
+      if (levelProvider() && selection.provider !== levelProvider()) {
+        hint.textContent = "This level requires " + levelProvider() + ". Choose a compatible model.";
+        hint.className = "hint warn";
+        return;
+      }
+      let text = "Will call " + selection.provider + " / " + (selection.model || "…");
+      if (selection.provider === "mock") {
+        text += ". No API key. Offline stand-in, not evidence.";
+      } else if (selection.provider === "copilot") {
+        text += ". Uses this machine's signed-in GitHub Copilot account; prompts are sent to GitHub.";
+        hint.className = "hint warn";
+      } else if (selection.provider !== "ollama") {
+        text = "Unsupported provider: " + selection.provider + ". Select Ollama, Copilot, or mock.";
+        hint.className = "hint warn";
+      }
+      if (selection.provider !== "mock" && selection.provider !== "off" && selection.provider !== "ollama") {
+        const shared = ["adversary", "critic", "verifier", "dispute"].filter((other) => {
+          return other !== role && readRole(other).provider === selection.provider;
+        });
+        if (shared.length) {
+          text += " Same service as " + shared.join(" and ") + "; model reviews may not be independent.";
+          hint.className = "hint warn";
+        }
+      }
+      if (role === "target" && ["ollama", "copilot"].includes(selection.provider)) {
+        const normalize = (model) => {
+          const value = model.toLowerCase();
+          return selection.provider === "ollama" && !value.split("/").pop().includes(":") ? value + ":latest" : value;
+        };
+        const matching = ["adversary", "critic", "verifier", "dispute"].filter((other) => {
+          const choice = readRole(other);
+          return choice.provider === selection.provider && normalize(choice.model) === normalize(selection.model);
+        });
+        if (matching.length) {
+          text += (text.endsWith(".") ? " " : ". ") + "Same selection as " + matching.join(" and ") + "; evaluation may not be independent.";
+          hint.className = "hint warn";
+        }
+      }
+      hint.textContent = text;
+    }
+
+    function updateLevelStatus() {
+      const level = state.config.rule_difficulty;
+      const status = document.getElementById("level-status");
+      document.getElementById("recommended").classList.toggle("hidden", level === "custom");
+      document.getElementById("mocks").classList.toggle("hidden", level !== "custom");
+      const incompatible = levelProvider() && roles.some((role) => {
+        const selection = readRole(role);
+        return selection.provider !== levelProvider() && !(role === "dispute" && selection.provider === "off");
+      });
+      status.className = "hint";
+      if (incompatible) {
+        status.textContent = "Saved models do not match this level. Use recommended models or select compatible choices.";
+        status.className = "hint warn";
+      } else if (level === "easy" && state.localError) {
+        status.textContent = state.localError + " You can still enter a model id manually.";
+        status.className = "hint warn";
+      } else if (level !== "custom") {
+        status.textContent = "Model choices are for " + level + ". Generate and review matching cases before running.";
+      } else {
+        status.textContent = "Existing rules allow Ollama, Copilot, or mock model choices.";
+      }
+    }
+
+    function renderRules() {
+      const rules = state.config.rules || [];
+      document.getElementById("rules").innerHTML = rules.length
+        ? rules.map((name) => "<li>" + esc(name) + "</li>").join("")
+        : "<li>No rules found in the rules folder.</li>";
+      const select = document.getElementById("rule-select");
+      const selected = select.value;
+      const difficulty = state.config.rule_difficulty || "custom";
+      document.getElementById("rule-difficulty").value = difficulty;
+      if (difficulty === "custom") {
+        select.replaceChildren(new Option("All rules", ""));
+        for (const rule of rules) select.add(new Option(rule, rule));
+        if (rules.includes(selected)) select.value = selected;
+      } else {
+        const preset = state.config.rule_presets[difficulty];
+        select.replaceChildren(new Option(preset, preset));
+      }
+    }
+
+    function ruleDirty() {
+      return state.rule && document.getElementById("rule-text").value !== state.rule.text;
+    }
+
+    async function loadRule() {
+      const name = document.getElementById("rule-select").value;
+      const difficulty = state.config.rule_difficulty;
+      const text = document.getElementById("rule-text");
+      const save = document.getElementById("rule-save");
+      const status = document.getElementById("rule-status");
+      state.rule = null;
+      text.value = "";
+      text.disabled = true;
+      save.disabled = true;
+      if (!name) {
+        status.textContent = "Select one rule to edit it.";
+        return;
+      }
+      status.textContent = "Loading rule…";
+      try {
+        const rule = await getJSON("/api/rule?difficulty=" + encodeURIComponent(difficulty) + "&name=" + encodeURIComponent(name));
+        if (name !== document.getElementById("rule-select").value || difficulty !== state.config.rule_difficulty) return;
+        state.rule = {name: name, difficulty: difficulty, text: rule.text};
+        text.value = rule.text;
+        text.disabled = false;
+        save.disabled = false;
+        status.textContent = "Edit the rule, then save it before generating.";
+      } catch (error) {
+        status.textContent = error.message;
+      }
+    }
+
+    async function changeDifficulty() {
+      const select = document.getElementById("rule-difficulty");
+      const previous = state.config.rule_difficulty;
+      const selected = Object.fromEntries(roles.map((role) => [role, readRole(role)]));
+      if (ruleDirty() && !confirm("Discard unsaved rule changes?")) {
+        select.value = previous;
+        return;
+      }
+      setBusy(true);
+      try {
+        const data = await postJSON("/api/rule-difficulty", {difficulty: select.value});
+        state.config.rule_difficulty = data.difficulty;
+        if (data.difficulty === "easy") await loadLocalModels();
+        if (levelDefaults[data.difficulty]) {
+          await useRecommended();
+        } else {
+          roles.forEach((role) => Object.assign(state.config[role], selected[role]));
+          roles.forEach(fillRole);
+          roles.forEach(setHint);
+          updateLevelStatus();
+        }
+        renderRules();
+        await loadRule();
+      } catch (error) {
+        select.value = state.config.rule_difficulty;
+        document.getElementById("level-status").textContent = error.message;
+      } finally {
+        setBusy(false);
+      }
+    }
+
+    async function saveRule() {
+      if (!state.rule) return;
+      const controls = ["rule-save", "rule-text", "rule-select", "rule-difficulty", "generate"]
+        .map((id) => document.getElementById(id));
+      controls.forEach((control) => { control.disabled = true; });
+      try {
+        const rule = await postJSON("/api/rule", {
+          name: state.rule.name, difficulty: state.rule.difficulty,
+          original: state.rule.text, text: document.getElementById("rule-text").value
+        });
+        state.rule.text = rule.text;
+        document.getElementById("rule-status").textContent = "Rule saved. Regenerate and review cases to use it.";
+      } catch (error) {
+        document.getElementById("rule-status").textContent = error.message;
+      } finally {
+        controls.forEach((control) => { control.disabled = false; });
+      }
+    }
+
+    function renderItems(payload) {
+      const root = document.getElementById("items");
+      if (!payload.items.length) {
+        root.innerHTML = "<p class='meta'>No generated items yet.</p>";
+        return;
+      }
+      root.innerHTML = payload.items.map((item) => {
+        const comparisons = Object.entries(item.questions || {}).map(([lang, text]) =>
+          "<li><strong>" + esc(lang) + "</strong><br>Question: " + esc(text) +
+          "<br>Task: " + esc((item.tasks || {})[lang] || "(missing)") +
+          (lang === "en" ? "" : "<br>English question: " + esc((item.questions || {}).en || "(missing)") +
+          "<br>English task: " + esc((item.tasks || {}).en || "(missing)")) + "</li>").join("");
+        const tests = (item.tests || []).map((test) =>
+          "<li>args=" + esc(JSON.stringify(test.args)) + " " +
+          (Object.hasOwn(test, "expected_error") ? "expected error=" + esc(test.expected_error) : "expected=" + esc(JSON.stringify(test.expected))) + "</li>").join("");
+        const critique = item.critique || {};
+        const critiqueText = critique.accepted === true
+          ? "Critique accepted"
+          : critique.accepted === false
+            ? "Critique rejected: " + (critique.reason || "draft kept")
+            : "No critique recorded";
+        return "<article class='item'><h3>" + esc(item.rule_id) + "</h3><p class='meta'>" +
+          (item.reviewed ? "Human approved" : "Not human approved") +
+          (Object.keys(item.ai_reviewed || {}).length ? " · AI reviewed: " + esc(Object.entries(item.ai_reviewed).map(([lang, model]) => lang + " (" + model + ")").join(", ")) : "") + " · " + esc(item.function_name) +
+          " · " + item.test_count + " tests · " + esc(critiqueText) + "</p><ul>" +
+          (item.facts || []).map((fact) => "<li>" + esc(fact) + "</li>").join("") +
+          "</ul><details><summary>Source rule</summary><pre>" + esc(item.rule_text || "(missing)") +
+          "</pre></details><h4>Language comparisons</h4><ul>" + comparisons +
+          "</ul><h4>Code tests</h4><ul>" + tests + "</ul></article>";
+      }).join("");
+    }
+
+    function renderResults(payload) {
+      document.getElementById("score").textContent = payload.records.length
+        ? payload.passed + " passed, " + payload.failed + " failed"
+        : "No results yet.";
+      document.getElementById("results").innerHTML = resultRows(payload);
+    }
+
+    function resultRows(payload) {
+      return payload.records.map((row) => {
+        const caseSpec = row.case_spec || {};
+        const details = {
+          source_rule: caseSpec.rule || "(not recorded in this older run)",
+          checks: caseSpec.checks || [],
+          failed_tests: row.failed_tests || [],
+          missing_facts: row.missing_facts || [],
+          unsupported_claims: row.unsupported_claims || [],
+          response: row.response || ""
+        };
+        return "<div class='result'><strong>" + esc(row.rule_id) + "</strong> " +
+          esc(row.lang) + " / " + esc(row.kind) + " <span class='" + (row.pass ? "pass" : "fail") + "'>" +
+          (row.pass ? "PASS" : (row.disputed ? "DISPUTED" : "FAIL")) + "</span><div class='meta'>" + esc(row.detail) +
+          "</div><details><summary>Inspect rule, checks and actual results</summary><pre>" +
+          esc(JSON.stringify(details, null, 2)) + "</pre></details></div>";
+      }).join("");
+    }
+
+    function renderReferenceResults(payload) {
+      document.getElementById("reference-score").textContent = payload.path
+        ? "Latest successful reference run: " + payload.passed + " passed, " + payload.failed + " failed. Saved separately: " + payload.path
+        : "No reference results in this server session.";
+      document.getElementById("reference-results").innerHTML = resultRows(payload);
+    }
+
+    function renderReferenceLanguages() {
+      for (const [id, name] of [["reference-languages", "reference-language"], ["run-languages", "run-language"]]) {
+        const root = document.getElementById(id);
+        for (const [lang, label] of Object.entries(state.config.languages)) {
+        const row = document.createElement("label");
+        row.className = "check";
+        const input = document.createElement("input");
+        input.type = "checkbox";
+        input.name = name;
+        input.value = lang;
+        input.checked = lang === "en" || lang === "hi";
+        row.append(input, document.createTextNode(label));
+        root.appendChild(row);
+        }
+      }
+    }
+
+    function renderMarkdown(markdown) {
+      const view = document.getElementById("report-view");
+      if (!markdown) {
+        view.textContent = "No report yet.";
+        return;
+      }
+      const lines = markdown.split("\n");
+      let html = "";
+      let i = 0;
+      while (i < lines.length) {
+        if (lines[i].startsWith("|")) {
+          const rows = [];
+          while (i < lines.length && lines[i].startsWith("|")) rows.push(lines[i++]);
+          const parsed = rows.filter((row) => !/^\|\s*-+/.test(row)).map((row) =>
+            row.split("|").slice(1, -1).map((cell) => esc(cell.trim())));
+          html += "<table>" + parsed.map((cells, index) => "<tr>" + cells.map((cell) =>
+            (index === 0 ? "<th>" : "<td>") + cell + (index === 0 ? "</th>" : "</td>")).join("") + "</tr>").join("") + "</table>";
+          continue;
+        }
+        const line = lines[i++];
+        if (!line.trim()) continue;
+        if (line.startsWith("### ")) html += "<h3>" + esc(line.slice(4)) + "</h3>";
+        else if (line.startsWith("## ")) html += "<h2>" + esc(line.slice(3)) + "</h2>";
+        else if (line.startsWith("# ")) html += "<h2>" + esc(line.slice(2)) + "</h2>";
+        else html += "<p>" + esc(line) + "</p>";
+      }
+      view.innerHTML = html;
+    }
+
+    async function refreshPanels() {
+      const items = await getJSON("/api/items");
+      const results = await getJSON("/api/results");
+      const referenceResults = await getJSON("/api/reference-results");
+      const report = await getJSON("/api/report");
+      renderItems(items);
+      renderResults(results);
+      renderReferenceResults(referenceResults);
+      renderMarkdown(report.markdown);
+    }
+
+    function setBusy(busy) {
+      ["generate", "approve", "ai-review", "run", "run-reference", "fix", "report", "send-report", "agent", "agent-loop", "agent-loop-review", "agent-loop-resume", "save", "mocks", "recommended"].forEach((id) => {
+        document.getElementById(id).disabled = busy;
+      });
+      ["rule-difficulty", "rule-select"].forEach((id) => { document.getElementById(id).disabled = busy; });
+      ["rule-text", "rule-save"].forEach((id) => { document.getElementById(id).disabled = busy || !state.rule; });
+    }
+
+    async function poll() {
+      const job = await getJSON("/api/job");
+      document.getElementById("log").textContent = (job.log || (job.running ? "Running…" : "Waiting.")) + (job.error ? "\n" + job.error : "");
+      if (job.running) {
+        setTimeout(poll, 800);
+        return;
+      }
+      setBusy(false);
+      state.config = await getJSON("/api/meta");
+      renderRules();
+      if (!ruleDirty()) await loadRule();
+      await refreshPanels();
+    }
+
+    async function start(action) {
+      const extra = {};
+      if (action === "generate") {
+        if (ruleDirty()) {
+          document.getElementById("rule-status").textContent = "Save or discard the rule changes before generating.";
+          return;
+        }
+        extra.rule = document.getElementById("rule-select").value || null;
+        extra.difficulty = state.config.rule_difficulty;
+        extra.reference = document.getElementById("use-reference").checked;
+      }
+      if (["generate", "approve", "ai-review", "run", "agent-loop"].includes(action)) {
+        extra.languages = [...document.querySelectorAll('input[name="run-language"]:checked')].map((input) => input.value);
+        if (!extra.languages.length) {
+          document.getElementById("log").textContent = "Select at least one language.";
+          return;
+        }
+      }
+      if (["agent-loop", "agent-loop-resume"].includes(action)) extra.allow_copilot = document.getElementById("loop-copilot").checked;
+      if (action === "agent-loop") extra.auto_review = document.getElementById("loop-auto-review").checked;
+      if (action === "run") extra.blind_answers = document.getElementById("blind-answers").checked;
+      if (action === "send-report") extra.confirm_details = document.getElementById("send-confirm").checked;
+      if (action === "run-reference") {
+        extra.languages = [...document.querySelectorAll('input[name="reference-language"]:checked')].map((input) => input.value);
+        extra.confirm_task_contract = document.getElementById("reference-confirm").checked;
+        if (!extra.languages.length || !extra.confirm_task_contract) {
+          document.getElementById("log").textContent = "Select at least one language and confirm the reviewed task contract.";
+          return;
+        }
+      }
+      setBusy(true);
+      document.getElementById("save-status").textContent = "";
+      try {
+        if (["generate", "run", "run-reference", "fix", "agent-run", "agent-loop", "agent-loop-resume"].includes(action)) {
+          await postJSON("/api/config", {
+            difficulty: state.config.rule_difficulty,
+            adversary: readRole("adversary"),
+            critic: readRole("critic"),
+            verifier: readRole("verifier"),
+            dispute: readRole("dispute"),
+            target: readRole("target")
+          });
+        }
+        await postJSON("/api/job", {
+          action: action,
+          difficulty: state.config.rule_difficulty,
+          temperature: Number(document.getElementById("temperature").value),
+          seed: Number(document.getElementById("seed").value),
+          ...extra
+        });
+        if (action === "run-reference") document.getElementById("reference-confirm").checked = false;
+        poll();
+      } catch (error) {
+        setBusy(false);
+        document.getElementById("log").textContent = error.message;
+      }
+    }
+
+    async function save() {
+      try {
+        const data = await postJSON("/api/config", {
+          difficulty: state.config.rule_difficulty,
+          adversary: readRole("adversary"),
+          critic: readRole("critic"),
+          verifier: readRole("verifier"),
+          dispute: readRole("dispute"),
+          target: readRole("target")
+        });
+        ["adversary", "critic", "verifier", "dispute", "target"].forEach((role) => {
+          state.config[role].provider = data.saved[role].provider;
+          state.config[role].model = data.saved[role].model;
+          setHint(role);
+        });
+        document.getElementById("save-status").textContent = "Saved for this server.";
+        updateLevelStatus();
+        return true;
+      } catch (error) {
+        document.getElementById("save-status").textContent = error.message;
+        return false;
+      }
+    }
+
+    async function useRecommended() {
+      const defaults = levelDefaults[state.config.rule_difficulty];
+      if (!defaults) return;
+      roles.forEach((role) => {
+        state.config[role].provider = defaults[role][0];
+        state.config[role].model = defaults[role][1];
+      });
+      roles.forEach(fillRole);
+      roles.forEach(setHint);
+      updateLevelStatus();
+      await save();
+    }
+
+    function show(step) {
+      ["generate", "review", "run", "report"].forEach((name) => {
+        document.getElementById("step-" + name).classList.toggle("hidden", name !== step);
+      });
+      document.querySelectorAll(".steps button").forEach((button) => {
+        button.setAttribute("aria-selected", button.dataset.step === step ? "true" : "false");
+      });
+    }
+
+    function useMocks() {
+      ["adversary", "critic", "verifier"].forEach((role) => {
+        document.getElementById(role + "-choice").value = "mock|mock";
+        toggleCustom(role);
+        setHint(role);
+      });
+      document.getElementById("dispute-choice").value = "mock|mock";
+      toggleCustom("dispute");
+      setHint("dispute");
+      document.getElementById("target-choice").value = "mock|mock";
+      toggleCustom("target");
+      setHint("target");
+      save();
+    }
+
+    async function boot() {
+      state.config = await getJSON("/api/meta");
+      if (state.config.rule_difficulty === "easy") await loadLocalModels();
+      document.getElementById("automatic-reporting").textContent = state.config.automatic_reporting
+        ? "Automatic local reporting is enabled: completed runs send rules, test cases and responses to Cliosight."
+        : "Automatic local reporting is disabled. Completed runs remain local unless you explicitly send them.";
+      ["adversary", "critic", "verifier", "dispute", "target"].forEach(fillRole);
+      ["adversary", "critic", "verifier", "dispute", "target"].forEach(setHint);
+      updateLevelStatus();
+      renderRules();
+      await loadRule();
+      renderReferenceLanguages();
+      await refreshPanels();
+      const job = await getJSON("/api/job");
+      if (job.running) {
+        setBusy(true);
+        poll();
+      }
+    }
+
+    ["adversary", "critic", "verifier", "dispute", "target"].forEach((role) => {
+      document.getElementById(role + "-choice").addEventListener("change", () => {
+        toggleCustom(role);
+        roles.forEach(setHint);
+        updateLevelStatus();
+      });
+      document.getElementById(role + "-provider").addEventListener("change", () => { roles.forEach(setHint); updateLevelStatus(); });
+      document.getElementById(role + "-model").addEventListener("input", () => roles.forEach(setHint));
+    });
+    document.getElementById("rule-difficulty").addEventListener("change", changeDifficulty);
+    document.getElementById("rule-select").addEventListener("change", () => {
+      if (ruleDirty() && !confirm("Discard unsaved rule changes?")) {
+        document.getElementById("rule-select").value = state.rule.name;
+        return;
+      }
+      loadRule();
+    });
+    document.getElementById("rule-save").addEventListener("click", saveRule);
+    window.addEventListener("beforeunload", (event) => {
+      if (ruleDirty()) event.preventDefault();
+    });
+    document.getElementById("save").addEventListener("click", save);
+    document.getElementById("recommended").addEventListener("click", async () => {
+      setBusy(true);
+      try { await useRecommended(); } finally { setBusy(false); }
+    });
+    document.getElementById("mocks").addEventListener("click", useMocks);
+    document.getElementById("generate").addEventListener("click", () => start("generate"));
+    document.getElementById("approve").addEventListener("click", () => start("approve"));
+    document.getElementById("ai-review").addEventListener("click", () => start("ai-review"));
+    document.getElementById("run").addEventListener("click", () => start("run"));
+    document.getElementById("run-reference").addEventListener("click", () => start("run-reference"));
+    document.getElementById("fix").addEventListener("click", () => start("fix"));
+    document.getElementById("send-report").addEventListener("click", () => start("send-report"));
+    document.getElementById("report").addEventListener("click", () => start("report"));
+    document.getElementById("agent").addEventListener("click", () => start("agent-run"));
+    ["agent-loop", "agent-loop-review", "agent-loop-resume"].forEach((id) => {
+      document.getElementById(id).addEventListener("click", () => start(id));
+    });
+    document.querySelectorAll(".steps button").forEach((button) => {
+      button.addEventListener("click", () => show(button.dataset.step));
+    });
+    boot().catch((error) => { document.getElementById("log").textContent = error.message; });
+  </script>
+  <script>
+    const themeToggle = document.getElementById("theme-toggle");
+    const setTheme = (theme) => {
+      const isDark = theme === "dark";
+      document.documentElement.dataset.theme = isDark ? "dark" : "light";
+      localStorage.setItem("cliosight-genai-theme", isDark ? "dark" : "light");
+      themeToggle.setAttribute("aria-pressed", String(isDark));
+      themeToggle.textContent = isDark ? "Switch to light mode" : "Switch to dark mode";
+    };
+
+    setTheme(document.documentElement.dataset.theme);
+    themeToggle.addEventListener("click", () => {
+      setTheme(document.documentElement.dataset.theme === "dark" ? "light" : "dark");
+    });
+  </script>
+</body>
+</html>

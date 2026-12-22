@@ -4,6 +4,7 @@ import json
 import multiprocessing
 import os
 import queue
+import re
 import sqlite3
 import subprocess
 import sys
@@ -117,6 +118,34 @@ class PrototypeTests(unittest.TestCase):
 
     def tearDown(self):
         self.directory.cleanup()
+
+    def test_data_table_expands_long_and_multiline_values_without_losing_text(self):
+        long_value = "<script>'\r\n" + "x" * 30 + "</script>"
+        with app.app_context():
+            html = app.jinja_env.get_template("_table.html").render(
+                table_headers=["short", "long", "lines", "empty"],
+                table_rows=[["Alice", long_value, "line 1\nline 2", None]],
+            )
+        self.assertIn('class="table-wrap data-table-wrap"', html)
+        self.assertIn('<td><div class="table-cell">Alice</div>', html)
+        self.assertEqual(html.count('<details class="data-cell">'), 2)
+        self.assertIn("&lt;script&gt;&#39;", html)
+        self.assertNotIn("<script>", html)
+        self.assertIn("line 1\nline 2", html)
+        self.assertIn('<div class="table-cell">NULL</div>', html)
+        copied = [json.loads(value) for value in re.findall(r"data-copy-value='([^']*)'", html)]
+        self.assertEqual(copied, ["Alice", long_value, "line 1\nline 2", "NULL"])
+
+    def test_query_editor_includes_independent_json_formatter(self):
+        with app.test_request_context("/"):
+            html = app.jinja_env.get_template("_query.html").render(
+                csrf_token="token", sql="SELECT * FROM data", result=None,
+            )
+        self.assertIn('name="sql"', html)
+        self.assertIn('id="json-formatter-input"', html)
+        self.assertIn('type="button" class="secondary icon-button" data-json-paste', html)
+        self.assertIn('type="button" class="secondary icon-button" data-json-format', html)
+        self.assertNotIn('name="json-formatter-input"', html)
 
     def token(self, client):
         return client.get("/api/session").get_json()["csrf_token"]
@@ -1074,7 +1103,7 @@ class PrototypeTests(unittest.TestCase):
         public_page = public.get(public_path)
         self.assertLess(public_page.data.index(b'id="sql"'), public_page.data.index(b"<table>"))
         response = self.post(public, public_path, {"sql": "SELECT name FROM data WHERE name = 'Alice'"})
-        self.assertIn(b'<td><div class="table-cell">Alice</div></td>', response.data)
+        self.assertIn(b'<td><div class="table-cell">Alice</div>', response.data)
         response = self.post(public, public_path, {"sql": "DELETE FROM data"})
         self.assertIn(b"SQL error", response.data)
         response = self.post(public, public_path, {"sql": "ATTACH DATABASE '/tmp/private' AS other"})
@@ -1301,8 +1330,15 @@ class PrototypeTests(unittest.TestCase):
             for page in (home, automation):
                 self.assertIn(f'href="/#{section}"', page)
         self.assertIn('href="/automation"', home)
+        self.assertNotIn("Manage automation", home)
         for page in (home, automation):
+            self.assertLess(page.index('<div class="header-actions">'),
+                            page.index('<nav class="header-nav"'))
+            self.assertIn('<span title="alice">alice</span>', page)
             navigation = page.split('<nav class="header-nav"', 1)[1].split("</nav>", 1)[0]
+            self.assertIn('href="/project-overview"', navigation)
+            self.assertIn('class="button header-sdk-button"', navigation)
+            self.assertIn('href="/python-sdk"', navigation)
             for link in navigation.split("<a ")[1:]:
                 self.assertIn('<svg viewBox="0 0 24 24" aria-hidden="true">', link)
 

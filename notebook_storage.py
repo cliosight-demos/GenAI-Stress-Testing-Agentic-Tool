@@ -29,6 +29,9 @@ APPROVED_IMPORT_ROOTS = frozenset({
     "cliosight_client", "data_preparation", "finance_collections_demo",
     "finance_demo_data",
 })
+APPROVED_STRESS_SDK_IMPORTS = frozenset({
+    "GenAIStressClient", "build_scoreboard", "compare_runs", "load_items", "load_run", "run", "save_run",
+})
 BLOCKED_API_EXACT = frozenset({
     "eval", "exec", "compile", "__import__",
     "builtins.eval", "builtins.exec", "builtins.compile", "builtins.__import__",
@@ -118,8 +121,11 @@ def clean_notebook(content: bytes) -> bytes:
     if (not isinstance(language, str) or language.lower() != "python"
             or str(info.get("name", "python")).lower() != "python"):
         raise ValueError("Notebook metadata must identify Python as the language.")
+    kernel_name = "cliosight-genai" if kernel.get("name") == "cliosight-genai" else "python3"
     doc["metadata"] = {"kernelspec": {
-        "name": "python3", "display_name": "Python 3", "language": "python",
+        "name": kernel_name,
+        "display_name": "Cliosight GenAI" if kernel_name == "cliosight-genai" else "Python 3",
+        "language": "python",
     }}
     ids = set()
     python_bytes = 0
@@ -205,7 +211,11 @@ def verify_python_code(content: bytes) -> dict:
                         aliases[alias.asname or alias.name] = f"{module}.{alias.name}".strip(".")
 
     for cell_number, node, module in imports:
-        if module.split(".", 1)[0] not in APPROVED_IMPORT_ROOTS:
+        stress_sdk = (
+            isinstance(node, ast.ImportFrom) and node.level == 0 and module == "cliosight.sdk"
+            and all(alias.name in APPROVED_STRESS_SDK_IMPORTS for alias in node.names)
+        )
+        if module.split(".", 1)[0] not in APPROVED_IMPORT_ROOTS and not stress_sdk:
             policy_violations.append({
                 "cell": cell_number,
                 "line": node.lineno,

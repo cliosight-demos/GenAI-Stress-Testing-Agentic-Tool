@@ -1,0 +1,18 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "cliosight-genai-stress"
+version = "0.1.0"
+description = "Local-first multilingual GenAI stress-testing SDK"
+requires-python = ">=3.11"
+
+[project.scripts]
+cliosight-stress = "cliosight.cli:main"
+
+[tool.setuptools.packages.find]
+include = ["cliosight", "cliosight.*"]
+
+[tool.setuptools.package-data]
+cliosight = ["static/*"]

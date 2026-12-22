@@ -7,7 +7,12 @@
     theme = value;
     document.documentElement.dataset.theme = value;
     const toggle = document.getElementById("theme-toggle");
-    if (toggle) toggle.setAttribute("aria-pressed", String(value === "dark"));
+    if (toggle) {
+      const isDark = value === "dark";
+      toggle.setAttribute("aria-pressed", String(isDark));
+      toggle.textContent = isDark ? "Switch to light mode" : "Switch to dark mode";
+      toggle.setAttribute("aria-label", toggle.textContent);
+    }
   }
 
   try {
@@ -28,7 +33,7 @@
     const toggle = document.getElementById("theme-toggle");
     const status = document.getElementById("theme-status");
     toggle.hidden = false;
-    toggle.setAttribute("aria-pressed", String(theme === "dark"));
+    applyTheme(theme);
     status.textContent = storageError;
     toggle.addEventListener("click", () => {
       applyTheme(theme === "dark" ? "light" : "dark");

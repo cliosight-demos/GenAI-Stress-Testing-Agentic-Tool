@@ -1,8 +1,10 @@
 """Focused tests for the standalone A2A reporting receiver."""
+import hashlib
 import importlib.util
 import json
 import socket
 import stat
+import sys
 import threading
 import unittest
 import uuid
@@ -82,6 +84,34 @@ class A2AReportingReceiverTests(unittest.TestCase):
         }
 
     @staticmethod
+    def detailed_metrics():
+        spec = {
+            "rule": "Fee is 100.", "prompt": "Calculate fee.", "system": "Write code.",
+            "checks": [{"args": [1], "expected": 100}], "function_name": "fee",
+            "temperature": 0.0, "seed": 0,
+        }
+        fingerprint = hashlib.sha256(json.dumps(spec, sort_keys=True, ensure_ascii=True).encode()).hexdigest()
+        record = {
+            "run_id": "original-run", "rule_id": "fee", "lang": "en", "kind": "code",
+            "target": "ollama:aya-expanse:8b", "completed_at": "2026-12-14T12:00:00+00:00",
+            "latency_ms": 125.5, "case_fingerprint": fingerprint, "case_spec": spec,
+            "prompt": spec["prompt"], "system": spec["system"], "response": "def fee(x): return 0",
+            "temperature": 0.0, "seed": 0,
+            "verdict": {"pass": False, "detail": "0/1 passed", "failed_tests": [
+                {"args": [1], "expected": 100, "actual": 0},
+            ]},
+        }
+        key = ["original-run", "fee", "en", "code", record["target"], fingerprint, "2026-12-14"]
+        group_hash = hashlib.sha256(json.dumps(key, ensure_ascii=True).encode()).hexdigest()
+        metrics = A2AReportingReceiverTests.metrics("run:" + group_hash)
+        metrics.update({
+            "schema_version": 2, "workload": "fee:en:code:" + fingerprint[:16],
+            "test_count": 1, "failure_count": 1, "p95_latency_ms": 125.5,
+            "records": [record],
+        })
+        return metrics
+
+    @staticmethod
     def rpc(method, params, request_id="request-1"):
         return {
             "jsonrpc": "2.0",
@@ -159,6 +189,20 @@ class A2AReportingReceiverTests(unittest.TestCase):
             response.headers["Cache-Control"],
             "no-store",
         )
+
+    def test_detailed_run_is_stored_retrievable_and_checked_against_metrics(self):
+        payload = self.detailed_metrics()
+        task = self.submit_metrics(payload, "details")
+        self.assertEqual(task["artifacts"][1]["parts"][0]["data"]["records"], payload["records"])
+        fetched = self.send(self.rpc("GetTask", {"id": task["id"]})).get_json()["result"]["task"]
+        self.assertEqual(fetched["artifacts"], task["artifacts"])
+        payload["records"][0]["case_spec"]["checks"][0]["expected"] = 200
+        response = self.send(self.rpc("SendMessage", {
+            "message": {"messageId": "tampered", "role": "ROLE_USER",
+                        "parts": [{"data": payload, "mediaType": "application/json"}],
+                        "metadata": {"cliosight.skill_id": "stress-test-reporting"}},
+        })).get_json()
+        self.assertEqual(response["error"]["code"], -32602)
         self.assertEqual(stat.S_IMODE(self.database.stat().st_mode), 0o600)
 
     def test_early_calendar_dates_report_unavailable_history(self):
@@ -537,6 +581,13 @@ class A2AReportingReceiverTests(unittest.TestCase):
             task = response["task"]
             self.assertEqual(task["status"]["state"], "TASK_STATE_COMPLETED")
             self.assertIn("Token usage: unavailable", task["artifacts"][0]["parts"][0]["text"])
+            detailed = self.detailed_metrics()
+            project = str(Path(__file__).resolve().parents[1] / "integrations" / "genai-stress-testing")
+            with patch.object(sys, "path", [project] + sys.path):
+                from cliosight import metrics
+                detailed = metrics.build_documents(detailed["records"], include_details=True)[0]
+            detailed_task = sender.send_report(detailed, base_url + "/.well-known/agent-card.json", TOKEN_A)["task"]
+            self.assertEqual(detailed_task["artifacts"][1]["parts"][0]["data"]["records"], detailed["records"])
 
             get_task = {
                 "jsonrpc": "2.0",

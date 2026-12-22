@@ -190,13 +190,33 @@
 </section>
 <section class="card">
   <h2>Recent events</h2>
-  <p>Every event is listed here, including those that started no workflow.</p>
+  <p>Recent events include those that started no workflow.</p>
+  <div class="field-row">
+    <label for="event-retention">Archive retention (days, 1-3650)
+      <input id="event-retention" type="number" min="1" max="3650" step="1" value="30">
+    </label>
+  </div>
+  <p>Archive all recent events to clear this list. Archives expire after the chosen
+    duration and are deleted by the running automation worker, normally within an hour.
+    Downloads and backups are not deleted automatically.</p>
+  <button id="archive-events" type="button">Archive recent events</button>
+  <p id="event-archive-status" role="status" aria-live="polite"></p>
   <div class="table-wrap">
     <table>
       <thead><tr><th>Time</th><th>Event</th><th>Source</th><th>Runs started</th><th>Data</th></tr></thead>
       <tbody id="event-list"><tr><td colspan="5">Loading...</td></tr></tbody>
     </table>
   </div>
+  <h3>Event archives</h3>
+  <div class="table-wrap">
+    <table>
+      <thead><tr><th>Archived</th><th>Expires</th><th>Events</th><th>Actions</th></tr></thead>
+      <tbody id="event-archive-list"><tr><td colspan="4">Loading...</td></tr></tbody>
+    </table>
+  </div>
+  <button id="more-event-archives" class="secondary" type="button" hidden>Load older archives</button>
+  <pre id="event-archive-detail" class="run-detail" hidden></pre>
+  <button id="more-archived-events" class="secondary" type="button" hidden>Load older events</button>
 </section>
 <script type="application/json" id="config-examples">{{ examples|tojson }}</script>
 <script type="application/json" id="trigger-examples">{{ trigger_examples|tojson }}</script>

@@ -40,7 +40,7 @@
                 "send_email",
                 "send_summary_email",
                 "summarize_table",
-                "summarize_rows", "backup_account_database"
+                "summarize_rows", "backup_account_database", "daily_easy_target", "daily_easy_report"
               ]},
               "parameters": {"type": "object"},
               "max_attempts": {"type": "integer", "minimum": 1, "maximum": 3, "default": 1}

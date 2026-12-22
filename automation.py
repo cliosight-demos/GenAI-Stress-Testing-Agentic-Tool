@@ -58,7 +58,7 @@ def validate_definition(definition: dict, inputs: dict) -> list:
     for job in jobs.values():
         validate_parameters(job["operation"], job["parameters"])
         if job["operation"] in {"save_report", "write_dataset", "send_email", "backup_account_database",
-                                 "import_external_api"} and job.get("max_attempts", 1) != 1:
+                                 "import_external_api", "daily_easy_target", "daily_easy_report"} and job.get("max_attempts", 1) != 1:
             raise ValueError("Cliosight writes, backups, and emails cannot be retried automatically.")
     steps = definition["workflow_definition"]["steps"]
     by_code = {step["code"]: step for step in steps}

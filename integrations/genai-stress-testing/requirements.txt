@@ -1,0 +1,5 @@
+-e .
+-r requirements-copilot.txt
+ipykernel>=6.29,<7
+pandas>=2.0,<2.3
+requests>=2.31,<3

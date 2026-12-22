@@ -1,7 +1,26 @@
 <form method="post">
   <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
-  <label for="sql">SQL statement</label>
-  <textarea id="sql" name="sql" rows="5" maxlength="10000" required>{{ sql or 'SELECT * FROM data' }}</textarea>
+  <div class="query-editors">
+    <div>
+      <label for="sql">SQL statement</label>
+      <textarea id="sql" name="sql" rows="5" maxlength="10000" required>{{ sql or 'SELECT * FROM data' }}</textarea>
+    </div>
+    <div class="json-formatter">
+      <div class="json-formatter-heading">
+        <label for="json-formatter-input">JSON formatter</label>
+        <div>
+          <button type="button" class="secondary icon-button" data-json-paste aria-label="Paste JSON" title="Paste JSON">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 5H6v15h12V5h-3M9 3h6v4H9z"/><path d="M9 11h6M9 15h6"/></svg>
+          </button>
+          <button type="button" class="secondary icon-button" data-json-format aria-label="Format JSON" title="Format JSON">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 3H6v5c0 2-1 3-3 4 2 1 3 2 3 4v5h2M16 3h2v5c0 2 1 3 3 4-2 1-3 2-3 4v5h-2M11 8h2M11 12h2M11 16h2"/></svg>
+          </button>
+        </div>
+      </div>
+      <textarea id="json-formatter-input" rows="5" spellcheck="false" placeholder="Paste JSON here"></textarea>
+      <p class="json-formatter-status" data-json-status role="status" aria-live="polite"></p>
+    </div>
+  </div>
   {% if request.endpoint == 'dataset' %}
     <label>Report name <input name="report_name" maxlength="200" value="{{ report_name or '' }}" placeholder="Name this report"></label>
   {% endif %}
