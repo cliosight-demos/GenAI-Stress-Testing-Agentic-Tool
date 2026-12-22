@@ -39,7 +39,7 @@
 
 ---
 
-## 2. Example Failing Test Cases (Reproducible Evidence)
+## 2. Example Failing Test Cases (Illustrative)
 
 ### Case 1: Boundary Confusion @ 500 (Late Fee, Hindi)
 
@@ -56,7 +56,7 @@
 - Mismatch: 500 ≠ 100 → **FAIL**
 - Failure reason: Boundary off-by-one (model used `<` instead of `≤` at 500)
 
-**Proof**: [`runs/late_fee_hi_seed_0_uuid.json`](../../runs/) (saved prompt, model response, verifier reasoning)
+**Illustrative only:** no saved run backs this example.
 
 ---
 
@@ -87,7 +87,7 @@
 - Actual: true (model used OR logic or skipped employment check)
 - Result: **FAIL** (eligibility decision incorrect)
 
-**Proof**: [`runs/home_loan_en_seed_0_uuid.json`](../../runs/)
+**Illustrative only:** no saved run backs this example.
 
 ---
 
@@ -107,7 +107,7 @@
 - Claude extracted: expected=75, actual=0
 - Result: **FAIL** (model cannot parse Devanagari numerals)
 
-**Proof**: [`runs/deposit_interest_hi_seed_0_uuid.json`](../../runs/)
+**Illustrative only:** no saved run backs this example.
 
 ---
 

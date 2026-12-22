@@ -24,7 +24,7 @@ completed, measured recovery.
 
 ## Current reproduction
 
-Follow the [main setup instructions](README.md#setup-python-39-stdlib-for-local-providers) from
+Follow the [main setup instructions](README.md#setup-python-311-stdlib-for-local-providers) from
 the stress-testing project directory. Install the optional Copilot SDK and
 sign in to Copilot first; generation and a new loop always use cloud preflight
 and AI credits, even with mock pipeline models. Docker is needed to execute

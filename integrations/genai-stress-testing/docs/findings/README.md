@@ -191,7 +191,7 @@ Cliosight delivers:
 ## Contact & Next Steps
 
 For more details:
-- See [JUDGE_INSTRUCTIONS.md](../JUDGE_INSTRUCTIONS.md) for reproduction steps
+- See [JUDGE_INSTRUCTIONS.md](../../JUDGE_INSTRUCTIONS.md) for reproduction steps
 - Read [JUDGE_RESULTS.md](JUDGE_RESULTS.md) for an illustrative template; sample values are not measured evidence
-- Examine [rules/late_fee_calculator.md](../rules/late_fee_calculator.md) to understand PRD format
+- Examine [rules/late_fee_calculator.md](../../rules/late_fee_calculator.md) to understand PRD format
 - Run with mock provider to see output without API keys

@@ -15,7 +15,7 @@ correction/retest loop. It is not a fully offline demo.
 - ✅ [README.md](README.md) — Updated with "For Judges" section at top
 
 ### Quick Start & Reproduction
-- ✅ [docs/findings/JUDGE_INSTRUCTIONS.md](docs/findings/JUDGE_INSTRUCTIONS.md) — 5-min offline demo + full reproduction
+- ✅ [JUDGE_INSTRUCTIONS.md](JUDGE_INSTRUCTIONS.md) — Reproduction steps
 - ✅ [docs/findings/SAMPLE_RESULTS.md](docs/findings/SAMPLE_RESULTS.md) — Real output (mock provider)
 
 ### Understanding & Evaluation
@@ -96,7 +96,7 @@ correction/retest loop. It is not a fully offline demo.
 ### On First Visit
 1. **README.md** with "For Judges" at top → links to QUICK_LINKS.md
 2. **docs/findings/QUICK_LINKS.md** → 1-minute navigation
-3. **docs/findings/JUDGE_INSTRUCTIONS.md** → 5-min offline demo
+3. **JUDGE_INSTRUCTIONS.md** → Reproduction steps
 
 ### After Running Demo
 1. **runs/report.md** → Break rates and cross-language analysis
@@ -120,12 +120,12 @@ correction/retest loop. It is not a fully offline demo.
 | Activity | Time | Link |
 |----------|------|------|
 | Read QUICK_LINKS | 1 min | [docs/findings/QUICK_LINKS.md](docs/findings/QUICK_LINKS.md) |
-| Run offline demo | 5 min | [JUDGE_INSTRUCTIONS.md](docs/findings/JUDGE_INSTRUCTIONS.md#quick-start-5-minutes-with-mock-provider) |
+| Run mock pipeline demo | 5 min | [JUDGE_INSTRUCTIONS.md](JUDGE_INSTRUCTIONS.md#current-reproduction) |
 | See output | 5 min | [SAMPLE_RESULTS.md](docs/findings/SAMPLE_RESULTS.md) |
 | Understand criteria | 10 min | [JUDGES_CHECKLIST.md](docs/findings/JUDGES_CHECKLIST.md) |
 | Audit data | 10 min | [DATA_FORMAT.md](docs/findings/DATA_FORMAT.md) |
 | **TOTAL: Understand & Verify** | **~26 min** | |
-| Run with real APIs | 15+ min | [JUDGE_INSTRUCTIONS.md](docs/findings/JUDGE_INSTRUCTIONS.md#full-reproduction-needs-real-api-keys) |
+| Run with real models | 15+ min | [JUDGE_INSTRUCTIONS.md](JUDGE_INSTRUCTIONS.md#current-reproduction) |
 | Review agent workflow template | 20 min | [JUDGE_RESULTS.md](docs/findings/JUDGE_RESULTS.md) |
 | **TOTAL: Deep Dive** | **~1+ hour** | |
 

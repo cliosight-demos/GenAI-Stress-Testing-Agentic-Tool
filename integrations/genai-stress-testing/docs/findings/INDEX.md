@@ -192,7 +192,7 @@ export TARGET_PROVIDER=mock
 
 Before submitting to judges:
 
-1. ✓ Make sure [JUDGE_INSTRUCTIONS.md](JUDGE_INSTRUCTIONS.md) is at repo root or prominently linked
+1. ✓ Make sure [JUDGE_INSTRUCTIONS.md](../../JUDGE_INSTRUCTIONS.md) is at repo root or prominently linked
 2. ✓ Update README.md with "For Judges" section at the top (linking to JUDGE_INSTRUCTIONS)
 3. ✓ Ensure SAMPLE_RESULTS.md shows real output from mock demo
 4. ✓ Verify all 3 PRDs are complete and in `rules/` folder

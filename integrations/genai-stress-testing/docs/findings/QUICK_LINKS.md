@@ -41,7 +41,7 @@ python3 -m cliosight.cli report
 
 ### "Show me this is reproducible"
 → Run same command twice with `--seed=0`  
-→ See [JUDGE_INSTRUCTIONS.md](../JUDGE_INSTRUCTIONS.md#validating-reproducibility)  
+→ See [JUDGE_INSTRUCTIONS.md](../../JUDGE_INSTRUCTIONS.md#validating-reproducibility)  
 → Verify results are identical
 
 ### "Show me the evidence"
@@ -144,4 +144,4 @@ If all checked → Cliosight is ready for evaluation.
 
 ---
 
-**Next Step**: Go to [JUDGE_INSTRUCTIONS.md](../JUDGE_INSTRUCTIONS.md) and run the quick start!
+**Next Step**: Go to [JUDGE_INSTRUCTIONS.md](../../JUDGE_INSTRUCTIONS.md) and run the quick start!
