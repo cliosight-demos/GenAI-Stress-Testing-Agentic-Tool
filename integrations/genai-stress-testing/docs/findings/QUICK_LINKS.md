@@ -11,7 +11,6 @@
 | **Just want to see it work** | [JUDGE_INSTRUCTIONS.md](../../JUDGE_INSTRUCTIONS.md#current-reproduction) | Varies |
 | **Want sample output** | [SAMPLE_RESULTS.md](SAMPLE_RESULTS.md) | 5 min |
 | **Want to audit data** | [DATA_FORMAT.md](DATA_FORMAT.md) | 10 min |
-| **Want full context** | [JUDGE_RESULTS.md](JUDGE_RESULTS.md) | 20 min |
 | **Want evaluation criteria** | [JUDGES_CHECKLIST.md](JUDGES_CHECKLIST.md) | 15 min |
 | **Lost? Read this first** | [INDEX.md](INDEX.md) | 5 min |
 
@@ -37,7 +36,7 @@ python3 -m cliosight.cli report
 ### "Show me you can fix it"
 → See the `agent-loop` section in [README.md](../../README.md)  
 → One human-gated prompt-only mitigation cycle can compare before/after results  
-→ `agent-run` does not apply fixes or measure recovery; see [JUDGE_RESULTS.md](JUDGE_RESULTS.md) for a clearly labeled template
+→ `agent-run` does not apply fixes or measure recovery
 
 ### "Show me this is reproducible"
 → Run same command twice with `--seed=0`  
@@ -54,7 +53,6 @@ python3 -m cliosight.cli report
 ### Core Judge Documents
 - **[JUDGE_INSTRUCTIONS.md](../../JUDGE_INSTRUCTIONS.md)** — How to run & reproduce
 - **[SAMPLE_RESULTS.md](SAMPLE_RESULTS.md)** — Real output (offline demo)
-- **[JUDGE_RESULTS.md](JUDGE_RESULTS.md)** — Illustrative results template, not measured evidence
 
 ### Understanding the Tool
 - **[INDEX.md](INDEX.md)** — Navigation guide

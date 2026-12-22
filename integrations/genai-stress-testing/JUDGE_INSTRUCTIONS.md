@@ -134,7 +134,6 @@ ghci-hack-2027/
 ├── docs/                               ← Documentation
 │   ├── rules/README.md                 Testing guide for each PRD
 │   └── findings/
-│       ├── JUDGE_RESULTS.md            ← Results template (fill this in)
 │       └── TEST_RESULTS.md             ← Hypothesis log
 │
 ├── runs/                               ← Generated test artifacts (auto-created)

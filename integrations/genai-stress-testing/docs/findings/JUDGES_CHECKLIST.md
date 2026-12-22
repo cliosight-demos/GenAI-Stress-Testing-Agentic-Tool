@@ -257,7 +257,6 @@ Before submitting to judges, verify:
 - [ ] README has "For Judges" section with link to JUDGE_INSTRUCTIONS.md
 - [ ] JUDGE_INSTRUCTIONS.md has 5-minute mock demo instructions
 - [ ] SAMPLE_RESULTS.md shows real output (break rates, failures, cross-language analysis)
-- [ ] JUDGE_RESULTS.md is clearly labeled as an illustrative template, not measured results
 - [ ] DATA_FORMAT.md explains how to audit JSON files
 - [ ] All 3 PRDs are in `rules/` folder with full details
 - [ ] `docs/rules/README.md` documents expected findings per PRD

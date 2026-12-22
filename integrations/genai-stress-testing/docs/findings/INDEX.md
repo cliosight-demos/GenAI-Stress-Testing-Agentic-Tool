@@ -30,20 +30,13 @@ This folder contains all documentation needed to understand, run, and audit Clio
 
 ## Detailed Documentation
 
-4. **[JUDGE_RESULTS.md](JUDGE_RESULTS.md)**
-   - Comprehensive template for a full report
-   - Example failing test cases with reproducible evidence
-   - Agent-loop workflow and recovery-measurement guidance (not completed run results)
-   - Cross-language findings and implications
-   - Lessons and takeaways
-
-5. **[DATA_FORMAT.md](DATA_FORMAT.md)**
+4. **[DATA_FORMAT.md](DATA_FORMAT.md)**
    - JSON structure of generated tests (`data/items.json`)
    - JSON structure of test results (`runs/results.json`)
    - Markdown `agent-run` summary and private `agent-loop` checkpoint
    - How to spot-check and audit the data
 
-6. **[README.md](README.md)**
+5. **[README.md](README.md)**
    - Overview of Cliosight and its philosophy
    - What to read and when
    - Troubleshooting guide
@@ -73,17 +66,15 @@ This folder contains all documentation needed to understand, run, and audit Clio
 3. Look at [SAMPLE_RESULTS.md](SAMPLE_RESULTS.md)
 
 ### I want to audit the results (1 hour)
-1. Read [JUDGE_RESULTS.md](JUDGE_RESULTS.md)
-2. Read [DATA_FORMAT.md](DATA_FORMAT.md)
-3. Run `python3 -m cliosight.cli run --seed=0` twice and verify results are identical
-4. Cross-reference failures with PRDs in `rules/`
+1. Read [DATA_FORMAT.md](DATA_FORMAT.md)
+2. Run `python3 -m cliosight.cli run --seed=0` twice and verify results are identical
+3. Cross-reference failures with PRDs in `rules/`
 
 ### I want to run a full test with real models (2+ hours)
 1. Download Ollama models or sign in to Copilot as described in the integration README.
 2. Follow [JUDGE_INSTRUCTIONS.md](../../JUDGE_INSTRUCTIONS.md)
 3. Run generate → review → run → report. For one human-gated mitigation cycle,
    use `agent-loop`; `agent-run` only analyzes baselines and may save candidates.
-4. Compare results to [JUDGE_RESULTS.md](JUDGE_RESULTS.md) template
 
 ## Key Files in the Repository
 
@@ -121,9 +112,7 @@ ghci-hack-2027/
 │   │
 │   └── findings/                       THIS FOLDER
 │       ├── INDEX.md                    (You are here)
-│       ├── JUDGE_INSTRUCTIONS.md       How to run & reproduce
 │       ├── SAMPLE_RESULTS.md           Real mock output (offline demo)
-│       ├── JUDGE_RESULTS.md            Template for real results
 │       ├── DATA_FORMAT.md              How to interpret JSON files
 │       ├── JUDGES_CHECKLIST.md         Evaluation criteria checklist
 │       ├── README.md                   Overview of this folder

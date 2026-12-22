@@ -24,20 +24,12 @@ This folder contains documentation for judges to understand, reproduce, and vali
    - Aya Expanse 8B late-fee result: pass in English and Hindi, fail in Kannada and Hinglish
    - Full log: `docs/findings/fresh_language_log.json` and repo-root `README.txt`
 
-4. **[JUDGE_RESULTS.md](JUDGE_RESULTS.md)** (Illustrative template, not measured results)
-   - Template for recording a full report
-   - Example fields and hypothetical failing test cases
-   - One human-gated agent-loop cycle and recovery-measurement guidance
-   - Cross-language findings to fill from completed runs
-
 ## Key Files for Judges
 
 ```
 docs/findings/
 ├── README.md                           (You are here)
-├── JUDGE_INSTRUCTIONS.md               How to run & reproduce
 ├── SAMPLE_RESULTS.md                   Real mock output (offline demo)
-├── JUDGE_RESULTS.md                    Template for real results
 └── TEST_RESULTS.md                     Hypothesis & findings log
 
 docs/rules/
@@ -192,6 +184,5 @@ Cliosight delivers:
 
 For more details:
 - See [JUDGE_INSTRUCTIONS.md](../../JUDGE_INSTRUCTIONS.md) for reproduction steps
-- Read [JUDGE_RESULTS.md](JUDGE_RESULTS.md) for an illustrative template; sample values are not measured evidence
 - Examine [rules/late_fee_calculator.md](../../rules/late_fee_calculator.md) to understand PRD format
 - Run with mock provider to see output without API keys

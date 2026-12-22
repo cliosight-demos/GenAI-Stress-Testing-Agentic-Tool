@@ -43,6 +43,5 @@ WHAT JUDGES NEED TO KNOW:
 
 SEE ALSO:
   • docs/findings/QUICK_LINKS.md - Navigation guide
-  • docs/findings/JUDGE_INSTRUCTIONS.md - How to run & reproduce
-  • SUBMISSION_CHECKLIST.md - Complete verification
+  • JUDGE_INSTRUCTIONS.md - How to run & reproduce
 
