@@ -1,6 +1,6 @@
 # Cliosight: data engineering and GenAI result reporting
 
-Cliosight here is a **smaller implementation of Template #6,
+Cliosight here is a **simpler customized implementation of Template #6,
 [Data Engineering](https://cliosight.co.in/migration.html), of
 [cliosight.co.in](https://cliosight.co.in/)**, extended with reporting for
 GenAI stress-test runs. The reporting is meant to lead to better model choices,
@@ -12,11 +12,11 @@ public internet.
 **The GenAI testing project:**
 [GenAI stress testing](integrations/genai-stress-testing/README.md) is the
 companion tool that tests models and sends its results to Cliosight. It has its
-own README. This README covers Cliosight only.
+own README. This README covers the Cliosight sample project only.
 
 ## Solution overview and key features
 
-Cliosight turns data into queryable, shareable reports and automates the steps
+This Cliosight template turns data into queryable, shareable reports and automates the steps
 in between. GenAI test results arrive as ordinary datasets and reports, so the
 same tools work on them.
 
