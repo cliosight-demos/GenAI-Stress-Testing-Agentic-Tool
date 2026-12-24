@@ -14,6 +14,13 @@ public internet.
 companion tool that tests models and sends its results to Cliosight. It has its
 own README. This README covers the Cliosight sample project only.
 
+### Find what you need
+
+- [Run Cliosight locally](#local-setup)
+- [Start the manual GenAI pipeline](#manual-genai-pipeline)
+- [Use Python and notebooks](#python-sdk)
+- [Run tests](#tests)
+
 ## Solution overview and key features
 
 This Cliosight template turns data into queryable, shareable reports and automates the steps
@@ -29,17 +36,27 @@ same tools work on them.
 - Use local AI models for a read-only agent, workflow drafts and summaries.
 - Back up an account's database, export data and check its integrity.
 - Receive GenAI stress-test results over A2A, one report per completed run.
+- Open **Stress scoreboard** for a table and chart of received complete runs
+  and marked demo aggregates. Both refresh every 15 seconds and link to their
+  reports. Demo dates are relabeled; they are not the actual run dates. Scores
+  are descriptive, coverage is unknown without the original test plan, and
+  older aggregate-only A2A reports are excluded.
+
+### The two apps, connected by A2A
 
 ```mermaid
 flowchart LR
-    CSV["CSV uploads"] --> DS["Datasets<br/>SQLite or MySQL"]
-    GT["GenAI testing tool"] -->|"A2A 1.0"| RX["Reporting receiver"]
-    RX --> DS
-    DS --> SQL["SQL, preparation, ML"]
-    SQL --> RP["Reports and sharing"]
-    DS <--> AU["Automation workflows"]
-    RP --> H["Person compares results<br/>and chooses a model"]
+    G["GenAI stress-testing tool"] -->|"A2A: completed results"| C["Cliosight: datasets and reports"]
+    C -->|"Task status and report artifact"| G
 ```
+
+The testing tool evaluates models. Cliosight stores and presents their results.
+The reporting receiver uses fixed validation rules, not an AI planner.
+
+The GenAI web workspace is shared, so only its configured Cliosight owner can
+open it after signing in. Use the header buttons to move between GenAI stress
+testing and Cliosight reports. The links use `127.0.0.1`; other signed-in
+accounts cannot access the GenAI UI or its HTTP API.
 
 ### Template #6 coverage
 
@@ -73,34 +90,20 @@ The GenAI result reporting is an addition to the template.
 
 ```mermaid
 flowchart LR
-    B["Browser UI"] --> APP["Flask app"]
-    SDK["Python client, CLI, notebooks"] --> APP
-    TT["GenAI testing tool"] -->|"A2A"| RPC["A2A receiver, /a2a"]
-    RPC --> APP
-    RPC --> A2ADB[("A2A SQLite")]
-    APP --> DB[("App SQLite")]
-    APP --> MY[("MySQL, optional")]
-    APP --> OL["Ollama, local"]
-    DB --> WK["Automation worker"]
+    UI["Browser or Python SDK"] --> APP["Flask app"]
+    GEN["GenAI testing tool"] -->|"A2A"| RX["Reporting receiver"]
+    RX --> APP
+    RX --> HIST[("Private A2A history")]
+    APP --> DB[("SQLite or optional MySQL")]
+    APP --> OL["Local Ollama"]
+    Q["Workflow queue"] --> WK["Worker"]
     WK --> APP
+    WK -->|"Isolated GenAI pipeline"| GEN
 ```
 
-How a result arrives over A2A:
-
-```mermaid
-sequenceDiagram
-    participant S as Testing tool (A2A client)
-    participant C as Cliosight receiver
-    participant A as A2A store
-    participant W as Cliosight workspace
-    S->>C: GET /.well-known/agent-card.json
-    C-->>S: Skill stress-test-reporting, Bearer token required
-    S->>C: POST /a2a SendMessage
-    C->>C: Check loopback, token, size, schema and metrics
-    C->>A: Insert or get task by owner and run_id
-    C->>W: Update daily dataset and create run report
-    C-->>S: Task with TASK_STATE_COMPLETED
-```
+The testing tool sends results over A2A to the local receiver, which stores
+the task and imports it as an owner-scoped dataset and report. See the
+[receiver guide](A2A_REPORTING_RECEIVER.md) for protocol and recovery details.
 
 ## GenAI models and components used
 
@@ -112,15 +115,16 @@ sequenceDiagram
 | A2A reporting receiver | No model | Fixed validation rules |
 
 The server administrator can change the models. All of them run locally.
+The separate GenAI pipeline also uses Copilot cloud models after explicit opt-in.
 
 ```mermaid
 flowchart LR
-    U["Signed-in user"] --> AG["Read-only agent<br/>qwen3.6:27b"]
-    AG --> TOOLS["Read datasets and reports"]
-    TOOLS --> REV["phi4 reviews the answer"]
-    U --> AUT["Drafts and summaries<br/>nemotron-3-nano:4b"]
-    AUT --> HR["User reviews"]
-    RX["A2A receiver<br/>no model"] --> ST["Datasets and reports"]
+    U["User"] --> AG["Read-only agent"]
+    AG --> T["Read datasets and reports"]
+    T --> RV["Reviewer checks answer"]
+    U --> D["Workflow drafts and summaries"]
+    D --> HR["User reviews"]
+    RX["A2A receiver: no model"] --> RP["Datasets and reports"]
 ```
 
 ## Data sources and processing approach
@@ -129,22 +133,20 @@ Data comes from CSV uploads, saved public reports from the same server,
 allowlisted HTTPS JSON APIs used in workflows, and GenAI test results sent over
 A2A. The demos use synthetic sample data.
 
-```mermaid
-flowchart TD
-    A["CSV upload"] --> D["Datasets"]
-    B["Allowlisted HTTPS JSON API"] --> W["Workflow steps"]
-    C["Test results over A2A"] --> V{"Valid schema and metrics?"}
-    V -->|"No"| X["Rejected"]
-    V -->|"Yes"| D
-    D --> Q["SQL queries"]
-    D <--> P["Cleaning and ML splits"]
-    D <--> W
-    Q --> R["Report snapshots"]
-    R --> S["Download or public link"]
-```
-
 Datasets and reports are limited to 100,000 rows and 5 MB. Limits are reported
 as errors rather than truncating data.
+
+```mermaid
+flowchart LR
+    CSV["CSV uploads"] --> DS["Datasets"]
+    API["Allowlisted JSON API"] --> WF["Workflow"]
+    WF --> DS
+    G["GenAI results"] --> V["A2A validation"]
+    V --> DS
+    DS --> SQL["SQL and data preparation"]
+    SQL --> RP["Report snapshots"]
+    RP --> SH["Download or share"]
+```
 
 ## Security, privacy, and responsible AI considerations
 
@@ -153,19 +155,9 @@ as errors rather than truncating data.
 - Data is scoped to its owner. Public links are read-only and revocable.
 - The A2A receiver accepts loopback requests with a report-only token and keeps
   its history in a separate private database.
-- AI models run locally. AI output is marked for review and is not fact-checked.
+- Cliosight's own AI models run locally. The separate GenAI pipeline requires
+  explicit consent for Copilot cloud calls. AI output still needs review.
 - The notebook code checks are best-effort, **not a sandbox**.
-
-```mermaid
-flowchart LR
-    U["Browser or Python client"] -->|"session, CSRF, rate limits"| APP["Flask app"]
-    V["Visitor"] -->|"revocable read-only link"| APP
-    T["GenAI testing tool"] -->|"loopback and report-only token"| RX["A2A receiver"]
-    APP --> OWN[("Owner-scoped data")]
-    RX --> OWN
-    RX --> PRIV[("Private A2A store")]
-    APP -->|"stays local"| OL["Ollama models"]
-```
 
 ## Scalability and potential real-world application
 
@@ -174,13 +166,15 @@ operations such as invoice collections (included as a synthetic demo),
 operational reporting and tracking AI model quality. Today it runs on one
 machine. Production use would need the items below.
 
+Production would require stronger isolation and access controls, distributed
+workers, additional connectors and independent model evaluation.
+
 ```mermaid
 flowchart LR
-    NOW["Today: one machine,<br/>SQLite queue and workers"] -.-> F1["Future: distributed workers"]
-    NOW -.-> F2["Future: more database and<br/>cloud connectors"]
-    NOW -.-> F3["Future: TensorFlow and PyTorch steps"]
-    NOW -.-> F4["Future: role-based access<br/>and HTTPS deployment"]
-    NOW -.-> F5["Future: model comparison dashboard"]
+    NOW["Local prototype"] -.-> W["Distributed workers"]
+    NOW -.-> C["More connectors"]
+    NOW -.-> A["Stronger isolation and access controls"]
+    NOW -.-> E["Independent model evaluation"]
 ```
 
 ## Python SDK
@@ -520,6 +514,8 @@ owner-only permissions. Delete this file to sign out of the CLI. `--url` and
 
 ### Jupyter notebook
 
+#### Create and manage notebooks
+
 Under **Reports**, the **Python notebooks** list shows the three local demos
 and your private notebooks. **Add a Python notebook** takes a name, adds
 `.ipynb` if needed and creates one empty Python code cell. Locally, it opens
@@ -538,6 +534,8 @@ stored upload. Local JupyterLab copies remain. On a demo, **Delete** hides it
 from your account's list without changing the original
 file or anyone else's list.
 
+#### Verify before execution
+
 On a private notebook's **Manage** page, **Verify Python code** checks each code
 cell with the current Cliosight Python compiler and static imports/API policy,
 without executing it. It reports syntax and compile-time scope errors, rejects
@@ -546,6 +544,8 @@ as dynamic evaluation, process launch, IPython shell methods, network requests
 and destructive file operations. It cannot reliably identify all unsafe or
 indirect behavior. A passing result is not a safety assessment or execution
 isolation. Review code and only run trusted notebooks.
+
+#### Managed kernels and isolation limits
 
 **Open in JupyterLab** targets a verified managed server on
 `http://localhost:8889` and may require a separate Jupyter sign-in. Its Python
@@ -559,6 +559,8 @@ managed server safely to load the setting. The normal checked kernel is
 unchanged, and both kernels use the same policy.
 An independent JupyterLab server, including any existing server on port 8888,
 is outside these checks; it is not stopped or modified.
+#### Sign-in and working copies
+
 Sign in to JupyterLab in the same browser first. The primary account can use
 **Change JupyterLab password** to set one server-wide password after verifying
 their Cliosight account password. Saving restarts only the managed process
@@ -572,6 +574,8 @@ quotas and remain after replacement or deletion; remove them in Lab when done.
 This integration is for a single trusted local user only. Lab can access
 project files and is not an isolated runtime. Never run untrusted notebooks.
 Local links are disabled in hosted mode.
+
+#### Install and check the demo
 
 Install the optional notebook tools in the project virtual environment and
 start managed JupyterLab from the project directory:
@@ -594,6 +598,8 @@ The three demo notebooks also include individually selectable SDK examples.
 Set `EXAMPLE` to the desired method and run its cell. Some require the worker,
 an installed model, a local SMTP server, or an account with the appropriate
 permissions. Email and destructive examples require confirmation.
+
+#### Read and write reports from Python
 
 In Python or Jupyter, a user can read a report link, process its data, and
 create a new report without saving a CSV file locally:
@@ -776,10 +782,13 @@ The generic sales workflow remains available as a lower-level example in
 A request key is scoped to the account/server's local ledger. Reusing it with
 the same definition and inputs returns the successful original run without
 repeating dataset writes. Changed inputs/definitions with the same key are
-rejected. Only explicitly configured safe reads may be retried; report creation
-and dataset replacement cannot be automatically retried. Failed or interrupted
-runs are not resumed. Inspect the stored error and Cliosight datasets before
-choosing a new key.
+rejected.
+
+Only explicitly configured safe reads may be retried; report creation
+and dataset replacement cannot be automatically retried. Paused runs can
+resume; failed or interrupted runs are not automatically replayed.
+
+Inspect the stored error and Cliosight datasets before choosing a new key.
 
 This is **not an atomic transaction across Cliosight and the local ledger**: a
 crash or timeout after the server commits a replacement but before the local
@@ -794,12 +803,111 @@ create, list, read, update and delete operations for trigger, job and workflow
 JSON. `CliosightClient` exposes matching methods. The natural-language draft
 endpoint uses the server-configured local Ollama model (by default
 `CLIOSIGHT_OLLAMA_MODEL`, or `nemotron-3-nano:4b`); it never downloads a
-model or sends the prompt to a cloud service. A draft is not stored or run
-until the user reviews and saves it. Job drafts include all supported parameters
+model or sends the prompt to a cloud service.
+
+#### Review before saving
+
+A draft is not stored or run until the user reviews and saves it.
+Job drafts include all supported parameters
 for the selected operation with blank placeholders; required values must be
 completed, and unused optional placeholders must be replaced or removed before
 saving. `max_attempts` stays at 1, and workflow data inputs are bound separately.
 Saved trigger SQL is not executed.
+
+#### Existing Easy scores and day summaries
+
+- **Configure Easy model scores:** runs previously saved, reviewed cases.
+  It does not generate cases or send A2A reports.
+- **Configure GenAI day summary:** reads one detailed dataset and saves a
+  separate summary. Supply `{"dataset_id": 123}` under workflow inputs.
+
+The summary defaults to yesterday in `Asia/Kolkata`. Change its job's `day`
+for another closed date. Check late arrivals and other datasets before relying
+on it; it cannot establish completeness and never deletes anything.
+
+### Manual GenAI pipeline
+
+In **Automation**, choose **GenAI pipeline** as the draft source and select
+**Generate draft** to load an editable Easy → Medium →
+Hard workflow. Save it to your account. Saving does **not** run or schedule it.
+
+```mermaid
+flowchart LR
+    START["Run manually"] --> EASY["Easy"]
+    EASY --> MED["Medium"]
+    MED --> HARD["Hard"]
+    subgraph LEVEL["Each level"]
+        G["Preflight and generate"] --> R["AI review or human approval"]
+        R --> T["Run configured targets"]
+        T --> A["Archive and A2A report"]
+    end
+```
+
+#### Configure models and review requirements
+
+Each level's job contains `languages`, `review_policies`, `roles` and `targets`.
+The example uses these editable defaults:
+
+| Level | Targets | Review requirements |
+|---|---|---|
+| Easy | Eight local Ollama models | AI for all five languages |
+| Medium | Copilot Claude Sonnet 5.5 | AI for English/Hindi; human for the other three |
+| Hard | Copilot Gemini 4 Carbon | Human for all five languages |
+
+`human` requires explicit approval. `ai` performs an independent Copilot review.
+`either` uses AI review in this automated pipeline. No automated step fabricates
+human approval.
+
+These are saved workflow settings, separate from the GenAI page's interactive
+language dropdowns. The pipeline generates a fresh shared case set for each
+level, including Kannlish; it does not depend on the older Easy case files.
+
+#### Prepare the worker
+
+Configure the [A2A receiver](A2A_REPORTING_RECEIVER.md) for the same account
+that owns the workflow. The worker needs the matching reporting token and
+base URL in its environment.
+
+Install the GenAI integration's dependencies in a Python 3.11+ environment.
+If the worker uses a different interpreter, set this before starting it:
+
+```sh
+export CLIOSIGHT_GENAI_PYTHON=/absolute/path/to/genai-venv/bin/python
+python automation_worker.py
+```
+
+Ollama models, the code-check Docker image, Copilot CLI login and model access
+must already be available. The standalone GenAI web server need not be running:
+the worker launches isolated subprocesses without changing that UI's cases,
+models or review settings.
+
+#### Run and approve
+
+1. Select the saved pipeline under **Run and schedule workflows**.
+2. Leave **How should it start?** on **Run now**.
+3. Use `{"allow_copilot": true}` only after accepting cloud data transfer and
+   credit usage. Even Easy generation requires Copilot preflight and AI review.
+4. Select **Run now**, then inspect **Runs → Details**.
+5. When paused for human review, read the rule, facts, tests and required
+   translations. Confirm and select **Approve required languages**, then
+   **Resume**. Approval is tied to those exact cases.
+
+#### Check results and recover
+
+Completed targets appear in **Reports** and **Stress scoreboard**. Run outputs
+include their `run_id` and A2A `task_id`.
+
+An A2A delivery error pauses the pipeline. Fix the connection and **Resume**
+to resend the same archived run, without repeating its model calls. The
+receiver's existing run-ID deduplication handles uncertain delivery.
+
+Generation, rejected review, infrastructure errors and interrupted model calls
+fail explicitly. Inspect the private pipeline log named in run details before
+using **Retry**, which starts a new run and may spend credits again.
+
+Pause/stop is cooperative at target boundaries, not during an in-flight call.
+Completed reports are not rolled back. **No daily schedule or cleanup is
+created by this setup.**
 
 See the [tutorial-shaped trigger](examples/tutorial_update_trigger.json),
 [simple clean job](examples/clean_report_job.json),
@@ -812,6 +920,9 @@ These demo contracts remain separate from the production Cliosight app's final
 JSON formats.
 
 ### Running workflows: run now, schedules, events, webhooks and email
+
+The [automation design and status](docs/automation-design.md) distinguishes
+working building blocks from planned SQL, notebook execution and verified cleanup.
 
 A saved workflow config can be started from the **Automation** page or from
 Python. Runs are executed by a background worker, so start it beside the web app
@@ -877,11 +988,13 @@ How it behaves:
   may already have written data or sent email. Use **Retry** after checking.
   A run whose worker process died is marked failed on the next worker pass.
 - **Event archives.** Under Recent events, archive all recent events and choose
-  1-3650 days of retention for that archive. View or download archives as JSON.
+  1-3650 days of retention for that archive. View, download as JSON, or delete
+  an archive early after confirmation.
   Expired archives are hidden immediately and deleted when the worker next
   cleans up (normally hourly). Keep the worker running for deletion. Downloads
   and account backups are separate copies and do not expire automatically.
-  Archived events still support deduplication and agent records until deleted.
+  Archived events still support deduplication and agent records until deleted;
+  deletion also removes event links from associated workflow runs.
 - **Limits.** 50 triggers and 200 waiting runs per account; event data up to
   64 KB; unarchived events are kept for 30 days while the worker is running.
 
