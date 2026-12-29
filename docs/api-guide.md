@@ -675,7 +675,7 @@ keep the `instance/` directory private. There is no rate limiting.
 
 Email works only through a mail server installed on the same machine as the
 app, for example Postfix on the VM (see the
-[README](../README.md#email-through-a-mail-server-on-the-same-vm) for setup and
+[user guide](../CLIOSIGHT_GUIDE.md#email-through-a-mail-server-on-the-same-vm) for setup and
 environment variables).
 
 To **send**, add a job that uses the `send_email` operation:
@@ -1393,7 +1393,7 @@ The worker's trusted in-process calls do not use these counters.
 registration, enables secure session cookies, trusts one reverse proxy, and
 sets a 30-day expiry on new public links. Numeric caps fail startup rather than
 silently becoming unlimited. See the
-[README security table](../README.md#app-security-controls) for the environment
+[security table](../CLIOSIGHT_GUIDE.md#app-security-controls) for the environment
 variables and hard ranges. The reverse proxy, TLS certificate and production
 process setup remain pending until the VM installer is built.
 
@@ -1444,7 +1444,7 @@ B2B data and never overwrites the source datasets. The client
 [`create_dataset`](../cliosight_client.py) helper uploads a DataFrame using the
 existing CSV upload endpoint; no new API route is added.
 
-See the [setup, finance use case, contracts, limits and failure semantics](../README.md#local-automation-and-finance-aiml-demo)
+See the [setup, finance use case, contracts, limits and failure semantics](../CLIOSIGHT_GUIDE.md#local-automation-and-finance-aiml-demo)
 and [interactive notebook](../finance_collections_demo.ipynb). The older
 [generic report workflow](../examples/local_ai_ml_workflow.json) is a lower-level
 example.

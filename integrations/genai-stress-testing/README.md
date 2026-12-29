@@ -6,6 +6,17 @@ Hackathon project and lives in the
 [Cliosight repository](../../README.md) as an integration. It can send its
 completed runs to Cliosight; this README covers the testing tool only.
 
+### Find what you need
+
+- [Set up the tool](#setup-python-311-stdlib-for-local-providers)
+- [Use the local web UI](#local-ui)
+- [Screenshot walkthrough](../../docs/baseline-walkthrough.md)
+- [Run a rule from the command line](../../README.md#run-a-rule-from-the-command-line)
+- [Create a baseline](#baseline-creation)
+- [Automate Easy → Medium → Hard](#manual-easy-medium-hard-pipeline)
+- [Use Python and notebooks](#python-sdk-jupyter-and-local-runs)
+- [Inspect the current demo](#current-demo-workflow)
+
 ## Solution overview and key features
 
 The tool probes a model in English and Hindi against a source rule and records
@@ -22,13 +33,12 @@ the outcomes, so that candidate models and reviewed changes can be compared.
 
 ```mermaid
 flowchart LR
-    R["Source rule"] --> G["Generate and review cases"]
-    G --> RUN["Run one target model"]
-    RUN --> V["Verify answers and code"]
-    V --> F["Results and failures"]
-    F -->|"prompt-only mitigation"| RUN
-    F -->|"optional A2A report"| EXT["Cliosight"]
+    G["GenAI stress-testing tool"] -->|"A2A: completed results"| C["Cliosight: datasets and reports"]
+    C -->|"Task status and report artifact"| G
 ```
+
+The testing tool evaluates models. Cliosight validates, stores and displays
+results; its reporting receiver does not use a model.
 
 ## Technology stack and system architecture
 
@@ -39,34 +49,19 @@ in Docker. An A2A 1.0.0 JSON-RPC client sends reports.
 
 ```mermaid
 flowchart LR
-    UI["Web UI"] --> H["Test harness"]
-    CLI["CLI"] --> H
-    SDK["Python SDK"] --> H
-    H --> OL["Ollama, local"]
-    H --> CP["GitHub Copilot, cloud"]
-    H --> DK["Docker sandbox"]
-    H --> AR[("Run archives, JSON")]
-    H --> A2A["A2A client"]
-    A2A -->|"SendMessage with token"| EXT["Cliosight receiver"]
+    UI["Web UI, CLI or Python SDK"] --> H["Test harness"]
+    W["Cliosight workflow worker"] --> P["Isolated GenAI pipeline"]
+    P --> H
+    H --> OL["Local Ollama"]
+    H --> CP["GitHub Copilot SDK"]
+    H --> DK["Docker code checks"]
+    H --> AR[("Run archives")]
+    AR --> A2A["A2A client"]
+    A2A --> RX["Cliosight receiver"]
 ```
 
-How a completed run is reported:
-
-```mermaid
-sequenceDiagram
-    participant H as Test harness
-    participant A as Run archive
-    participant S as A2A client
-    participant C as Reporting receiver
-    H->>A: Save completed run
-    H->>S: Build report, schema v3
-    S->>C: GET /.well-known/agent-card.json
-    C-->>S: Skill and Bearer requirement
-    S->>S: Require loopback and same origin
-    S->>C: POST SendMessage, no automatic retry
-    C-->>S: Task
-    S-->>H: Completed, or an error naming the archive
-```
+Completed runs are archived before optional A2A reporting; delivery errors
+identify the archive. See the [A2A sender guide](docs/A2A_REPORTING_CLIENT.md).
 
 **Python SDK:** `cliosight.sdk` installs from this folder. It is a local
 package, not a published one, and its reference is a work in progress. It has a
@@ -93,14 +88,131 @@ The lineup is configurable and availability changes by environment and
 account. A model name or a passing run is not proof of general reliability;
 compare models on the same reviewed cases and retain the recorded settings.
 
+### Cloud provider choice
+
+The hackathon prototype keeps GitHub Copilot for cloud models: the SDK is
+already integrated, and one Copilot account can access models from multiple
+providers. Eligible usage draws on the account's included AI credits, shared
+with its other Copilot activity. Copilot models are remote; Ollama models run
+on the machine hosting the tool.
+
+[OpenRouter](https://openrouter.ai/pricing) is a possible future alternative
+with a broader model catalog and pay-as-you-go access. It is not currently
+integrated; the tool does not support OpenAI-compatible API targets today.
+More available models do not guarantee better results: compare candidates on
+the same reviewed tasks, including language, accuracy, latency and cost.
+The Cliosight automation worker checks the Copilot catalog, installed Ollama
+models and a rolling page of Ollama's public catalog daily in the background;
+interrupted checks are retried. It records observed catalog changes, but the public catalog page is not
+exhaustive and unknown Copilot model versions cannot establish whether a model
+changed. This discovery does not call models, download models, run evaluations
+or change roles. Automatic retirement handling is not implemented. The first registered Cliosight account can read discovery status
+at `GET /api/ai/model-discovery`.
+
+The Python SDK provides `build_role_scores(context, cases)` for descriptive
+supporting-role evaluation scores. Supply a context identifying the role,
+domain, business rule, language and evaluation configuration. Each development
+case must have an ID, a dimension, a human reviewer's identifier, and boolean
+outcomes for the same provider/model/version candidates. This function checks
+the supplied shape and returns per-dimension pass rates and Wilson intervals;
+it cannot establish that the reviews are authentic or independent. The intervals
+assume independent, representative cases and do not compare paired models.
+They do not certify fairness, security or suitability for automatic routing.
+Held-out cases and target-model results are rejected.
+
+```python
+from cliosight.sdk import build_role_scores
+
+context = {
+    "role": "verifier", "domain": "banking", "business_rule": "fee-rule-v1",
+    "language": "hi", "evaluation": "human-review-v1",
+}
+cases = [{
+    "id": "case-1", "dimension": "mathematics", "split": "development",
+    "reviewed_by": "reviewer-id",
+    "outcomes": [
+        {"provider": "ollama", "model": "model-a", "version": "digest-a", "passed": True},
+        {"provider": "ollama", "model": "model-b", "version": "digest-b", "passed": False},
+    ],
+}]
+scores = build_role_scores(context, cases)["scores"]
+```
+
+The example shows the input shape only; one case is not enough to determine
+which model is better.
+
+`select_role_model(context, cases, current, available, required_dimensions)`
+is an offline decision function for the same input. It considers only models
+from the configured provider and requires a matching available model version
+and at least 30 paired development cases per required dimension. A candidate
+must beat the configured model in every required dimension using a one-sided
+exact paired sign test, with a Bonferroni adjustment for candidates and
+dimensions; if there is no unique accuracy leader it retains the configured
+model. These conservative checks do not prove safety or model suitability.
+The caller must authenticate reviews, match context to the actual task and
+verify that availability and versions are current. If the configured model
+is unavailable, the caller must report the error rather than use it.
+This selector is connected only to Cliosight row-summary jobs and the GenAI
+web-run answer verifier, using app-captured and approved local evidence.
+
+The Cliosight home page offers owner-only supporting-model evidence reviews,
+separately for Cliosight and GenAI. If the owner has not decided after
+24 hours, the background worker can send owner-confirmed non-sensitive,
+synthetic evidence to a Copilot committee: Claude Opus 5.6, GPT-6.3 Astra and
+Gemini 4 Neon. All three must approve. Submission requires explicit Copilot
+cost consent and includes scenarios, expected results and model outputs.
+The owner may approve, reject or delete the evidence, including after an AI
+decision. A request already sent to a model cannot be recalled.
+Evidence and review history are stored in a separate `role-reviews.sqlite3`
+file beside the Cliosight application database; account backups do not include it.
+Changing an owner's username or password makes their existing reviews inaccessible
+and prevents pending reviews from running, so review or delete them first. Older
+records without an owner binding are likewise inaccessible and are not processed.
+These records remain in the database until an administrator securely removes them.
+
+The worker and web app must run the updated code; set `CLIOSIGHT_GENAI_PYTHON`
+to the GenAI environment with the Copilot SDK. A failed or interrupted review
+is shown as an error and is not automatically retried. The application does
+not enforce a spending budget; model availability and pricing depend on the
+Copilot account. AI review is not human approval or proof of safety or fairness.
+Manually submitted outputs are not independently authenticated and cannot
+authorize automatic routing. This committee is not used for baseline creation.
+
+The owner can queue local paired evaluations from Cliosight home using synthetic
+cases and installed, versioned models. Captured evidence must be owner-approved
+or approved by the committee before it is eligible for routing. Separate
+switches govern new Cliosight row-summary jobs and GenAI web `run`/`fix` answer
+verification. Exact task context and at least 30 reviewed paired development
+cases are required; insufficient evidence retains the configured model.
+**Scope limitation:** GenAI adaptive routing covers only the local answer
+verifier in web `run` and `fix` jobs. The adversary, critic, dispute auditor,
+target and other GenAI use cases are not routed. Cliosight adaptive routing
+covers only local row-summary jobs, not its other use cases. Copilot models,
+baseline creation and workflow pipelines are not routed in either app. See the
+[API guide](../../docs/api-guide.md#captured-evaluations-and-limited-routing)
+for the evaluation formats, limits and caveats.
+
+Pricing changes. For illustration, on December 28, 2026, the listed standard
+rates for Claude Opus 5.5 were $4 per million input tokens and $20 per million
+output tokens on both [Copilot](https://docs.github.com/en/copilot/reference/copilot-billing/models-and-pricing)
+and [OpenRouter](https://openrouter.ai/anthropic/claude-opus-5.5). At those
+rates, one million input and 100,000 output tokens cost $6 of Copilot usage
+or approximately $6.33 with OpenRouter's Standard 5.5% credit-purchase fee.
+This excludes taxes, caching and other charges; actual usage and provider
+rates vary. Copilot usage first draws on available plan credits, which reset
+monthly; check the current [plan allowance and billing](https://docs.github.com/en/copilot/concepts/billing-and-usage/individuals/billing)
+and set an appropriate spending budget before running. A subscription does
+not automatically authorize sharing access in a public multi-user service;
+verify applicable terms and safeguards before deployment.
+
 ```mermaid
 flowchart LR
-    PF["Preflight<br/>Claude Opus 5.5 and GPT-6.3 Astra"] --> AD["Adversary drafts cases"]
+    PF["Source-rule preflight"] --> AD["Adversary"]
     AD --> CR["Critic"]
     CR --> RV["Human or labeled AI review"]
-    RV --> TG["Target model under test"]
-    TG --> VF["Answer verifier<br/>and number gate"]
-    TG --> CV["Code check in Docker<br/>no model"]
+    RV --> TG["Target model"]
+    TG --> VF["Answer verifier and number gate"]
+    TG --> CV["Executable code checks"]
     VF -.->|"optional"| DS["Dispute auditor"]
 ```
 
@@ -119,16 +231,17 @@ verification with a numeric gate. Incomplete infrastructure failures are not
 counted as model failures, and comparisons are meaningful only when the cases
 and relevant settings are comparable.
 
+Optional A2A reports are limited to 100 records and 256 KiB.
+
 ```mermaid
-flowchart TD
-    A["Fictional banking rules"] --> P["Copilot preflight"]
-    P --> B["Generated multilingual cases"]
-    B --> RV{"Reviewed?"}
-    RV -->|"No"| X["Held back"]
-    RV -->|"Yes"| C["Run records: prompt, response, verdict, latency"]
-    C --> D[("Run archive")]
-    D --> E["Failure report, comparison, scoreboard"]
-    D -->|"optional"| F["A2A report, up to 100 records and 256 KiB"]
+flowchart LR
+    R["Fictional rules"] --> G["Generated multilingual cases"]
+    G --> RV{"Required approvals?"}
+    RV -->|"Missing"| HOLD["Pause"]
+    RV -->|"Present"| RUN["Target responses and verdicts"]
+    RUN --> AR[("Private archive")]
+    AR --> REP["Failure report or scoreboard"]
+    AR --> A2A["A2A run report"]
 ```
 
 ## Security, privacy, and responsible AI considerations
@@ -148,19 +261,10 @@ target model or certify business policy.
 
 ```mermaid
 flowchart LR
-    subgraph CLOUD["Leaves this computer"]
-        CP["GitHub Copilot"]
-    end
-    subgraph LOCAL["Stays on this computer"]
-        T["Testing tool"]
-        DK["Docker sandbox<br/>no network, no host mounts"]
-        AR[("Private run archives")]
-        RX["Loopback reporting receiver"]
-    end
-    T -->|"preflight and Copilot roles"| CP
-    T -->|"generated code"| DK
-    T --> AR
-    T -->|"optional, with token"| RX
+    T["Testing tool"] -->|"Preflight, AI review and Copilot roles"| CP["Cloud: GitHub Copilot"]
+    T --> DK["Local: Docker, no network or host mounts"]
+    T --> AR["Local: private archives"]
+    T -->|"Report-only token"| RX["Local: loopback A2A receiver"]
 ```
 
 ## Scalability and potential real-world application
@@ -177,31 +281,23 @@ specific change improves results on a fixed test set. The tool runs one target
 at a time, and results from different cases, difficulty levels, verifiers, or
 changing model versions do not establish a universal ranking.
 
-```mermaid
-flowchart LR
-    NOW["Today: one target at a time,<br/>English and Hindi focus"] -.-> F1["Future: more languages"]
-    NOW -.-> F2["Future: more rules and domains"]
-    NOW -.-> F3["Future: images, audio and video"]
-    NOW -.-> F4["Future: several targets in parallel"]
-```
-
 ## Python SDK, Jupyter and local runs
 
 The local `cliosight.sdk` package is the same harness used by the local web UI.
 These notebooks, in the repository root, run synthetic examples by default and
 require explicit opt-in for model calls and account writes:
 
-- [genai_run_analysis.ipynb](../../genai_run_analysis.ipynb): an SDK baseline,
+- [genai_run_analysis.ipynb](../../notebooks/genai_run_analysis.ipynb): an SDK baseline,
   prompt-only retest, comparison and optional reporting. It does not train the
   target model.
-- [genai_sdk_bridge.ipynb](../../genai_sdk_bridge.ipynb): run a reviewed
+- [genai_sdk_bridge.ipynb](../../notebooks/genai_sdk_bridge.ipynb): run a reviewed
   benchmark, report it, then read and compare the saved results. It finds the
   project root from an account working copy, or accepts an explicit
   `PROJECT_ROOT`, and changes the kernel working directory there when its
   opt-in operations are enabled.
-- [genai_scoreboard.ipynb](../../genai_scoreboard.ipynb): a response-level
+- [genai_scoreboard.ipynb](../../notebooks/genai_scoreboard.ipynb): a response-level
   scoreboard from archived runs.
-- [genai_client_workflow.ipynb](../../genai_client_workflow.ipynb): working
+- [genai_client_workflow.ipynb](../../notebooks/genai_client_workflow.ipynb): working
   with synthetic stress results in a Cliosight account.
 
 Use Python 3.11 or newer. From this integration directory, in the environment
@@ -222,7 +318,7 @@ python -m ipykernel install --user --name cliosight-genai --display-name "Cliosi
 ```
 
 To use this environment in Cliosight's managed JupyterLab, see the
-[main README](../../README.md#jupyter-notebook).
+[Cliosight guide](../../CLIOSIGHT_GUIDE.md#jupyter-notebook).
 Copilot roles use the Copilot SDK and authenticated Copilot CLI, not a
 VS Code-specific API; other IDEs can run the Python code when those
 prerequisites and the relevant model access are available.
@@ -236,16 +332,20 @@ local target does not make configured cloud verifier or reviewer roles offline.
 
 ### Read-only client and final scoreboard
 
-The web UI's **Open Python SDK docs** button (`/python-sdk`) documents the
-client and downloads [genai_scoreboard.ipynb](../../genai_scoreboard.ipynb).
+The web UI's **Python SDK Docs** button (`/python-sdk`) documents the
+client and downloads [genai_scoreboard.ipynb](../../notebooks/genai_scoreboard.ipynb).
 The notebook defaults to synthetic saved runs: no model calls, login, account
 writes or scheduling. Opt in to reading selected archives and saving a
 scoreboard snapshot.
 
 ```python
 from cliosight.sdk import GenAIStressClient
+from cliosight_client import CliosightClient
+from getpass import getpass
 
-genai = GenAIStressClient("http://127.0.0.1:8765")
+owner = CliosightClient("http://127.0.0.1:5000")
+owner.login(input("Cliosight owner username: "), getpass("Password: "))
+genai = GenAIStressClient("http://127.0.0.1:8765", cookie_jar=owner.session.cookies)
 catalog = genai.runs()  # choose run IDs explicitly
 records = genai.read_run(run_id)
 rows = genai.scoreboard([records])
@@ -266,13 +366,96 @@ records. Different cases, difficulty or verifiers do not support fair rankings.
 AI verdicts need human review, and historical records do not certify case
 approval.
 
-### Daily local score workflow
+### Manual Easy → Medium → Hard pipeline
 
-`stress_daily.workflow()` in [stress_daily.py](../../stress_daily.py) supplies a
+In Cliosight, select **Automation → Configure GenAI pipeline**. Review the
+JSON and save it. No schedule is created.
+
+Each level has editable `languages`, per-language `review_policies`, model
+`roles` and `targets`. Defaults are:
+
+| Level | Target lineup | Required case review |
+|---|---|---|
+| Easy | Local Ollama `qwen3:8b` | Two Copilot reviewers and human approval for English, Hindi and Hinglish |
+| Medium | Copilot Claude Sonnet 5.5 | Two Copilot reviewers and human approval for English, Hindi and Hinglish |
+| Hard | Copilot Gemini 4 Carbon | Two Copilot reviewers and human approval for English, Hindi and Hinglish |
+
+#### Generation and approvals
+
+The pipeline snapshots the selected source rule, performs mandatory Copilot
+preflight and generates fresh cases for every selected language, including
+Kannlish. Known matching rules use the existing deterministic reference.
+
+The new draft sets `dual_copilot_review` and uses Claude Opus 5.5 and
+GPT-6.3 Astra to review every selected language; both must approve.
+Human-required languages pause the workflow; AI review is not human approval.
+The generated draft requires human approval for all three selected languages. Older
+saved workflows retain their settings; save a new draft to enable dual review.
+Two named Copilot answer reviewers, Gemini 4 Hydrogen and GPT-6.3 Astra
+by default, are configured even for Easy. Review the targets and languages
+before running: these cloud calls use credits.
+
+Open **Runs → Details**, inspect the rule, facts, tests and translations,
+confirm **Approve required languages**, then select **Resume**. A stale
+approval cannot authorize changed cases.
+
+#### Start and inspect
+
+Configure A2A for the workflow's account and start the Cliosight worker.
+It needs a Python 3.11+ GenAI environment; set `CLIOSIGHT_GENAI_PYTHON` if
+the worker's Python is different.
+
+Start the saved workflow manually with `{"allow_copilot": true}` only after
+accepting cloud data transfer and credit usage. The default input is false.
+Ollama models, Copilot login/model access and the Docker image must already
+be prepared.
+
+Each completed target is archived and sent as a schema-v3 A2A report. Check
+Cliosight's **Reports**, **Stress scoreboard**, and the workflow's run/task IDs.
+If the answer reviewers disagree, the run pauses before reporting. In **Runs →
+Details**, choose a pass/fail decision for each disputed answer, save, and
+resume; the report records the human decision and original opinions.
+The [Cliosight guide](../../CLIOSIGHT_GUIDE.md#manual-genai-pipeline) has the complete steps.
+
+#### Isolation and recovery
+
+Each level uses its own private pipeline state, source snapshot and target
+checkpoints under the owning workflow's artifact directory. It does not
+change the standalone GenAI UI's saved choices or cases; that web server
+does not need to be running.
+
+Delivery errors pause for attention. **Resume** retries the same archived
+run ID without repeating completed model calls. Changed configurations,
+rejected review, incomplete code infrastructure or interrupted execution
+fail explicitly; inspect the named `execution.log` before starting a new run.
+
+Pause/stop applies at target boundaries, not within a target call. A new
+**Retry** starts a fresh workflow and may repeat cloud costs. The pipeline
+does not aggregate days, delete records or create daily schedules.
+
+### Older Easy-only score workflow
+
+`stress_daily.workflow()` in [stress_daily.py](../../cliosight_app/genai/stress_daily.py) supplies a
 Cliosight workflow that runs the saved Easy cases through this SDK and saves a
-score snapshot. It is not scheduled automatically. In particular, the Easy
-Kannlish draft remains unapproved and must be reviewed before this workflow can
-run; it fails closed if any required case is missing or unreviewed.
+score snapshot. It is not scheduled automatically. Its saved Kannlish case
+file is not currently present; it fails closed if a required case is missing
+or unreviewed. Use the new pipeline above to generate fresh cases rather
+than depending on these older files.
+
+#### Review policy settings
+
+Each target job can set `review_policy` to `either` (default), `human`, or
+`ai`. Human and AI require current language-specific approvals; old unscoped
+approvals work only with `either`. In the GenAI UI, select a policy beside each
+language; choices are saved per difficulty on the local GenAI server and checked
+for runs and reruns. This does not perform review. The SDK also accepts a
+per-language `review_policies` mapping; the CLI `run` and `fix` commands offer
+one `--review-policy` for all languages. The agent loop and reference benchmark
+use their own review rules. Review records are local metadata, not authenticated
+identities. The queued pipeline has its own saved configuration; changing
+the interactive dropdowns does not change saved workflow definitions.
+
+#### Results and runtime
 
 The workflow uses only locally downloaded Ollama targets and a local verifier,
 with no Copilot calls. Phi-4 verifies answers except when it is the target, in
@@ -487,6 +670,8 @@ Cliosight run report name. Earlier cases and separately prepared SDK/CLI cases
 without recorded levels are labeled Unspecified; switching the UI level does
 not change previously generated cases.
 
+### Historical lineup and results
+
 One target at a time. These local models are the original logged lineup. The mandatory
 Copilot preflight above still uses the cloud, including with this lineup.
 
@@ -499,9 +684,9 @@ Copilot preflight above still uses the cloud, including with this lineup.
 | 5 | Verifier | `gemma3:4b`, after the number gate |
 | 6 | Dispute | Off by default; optional `phi4` flag only |
 
-`nemotron-3-nano:4b` is only a spare drafter if Sarvam is too slow. The logged run called only Aya and used human review.
-
-The logged run did not call Sarvam, Qwen, Gemma, or Phi-4. The case was written from `rules/late_fee_calculator.md`. Only Aya was called, at temperature 0.0 and seed 0. Code was executed locally.
+The logged run called only Aya, using hand-written late-fee cases and assumed
+approval. It did not exercise the drafter, critic or model verifier.
+Temperature and seed were zero; code was executed locally.
 
 Selected results for the current English/Hindi focus:
 
@@ -511,22 +696,6 @@ Selected results for the current English/Hindi focus:
 | Hindi | 10/10 pass |
 
 Aya kept the inclusive bounds in English and Hindi. This is one rule, not a full bench run. The linked historical log retains the complete results.
-
-**Cliosight**: Multilingual stress-testing agent for GenAI reliability on banking rules. The current focus is English and Hindi, in both explanations and generated code. Other supported languages remain available but are deferred.
-
-Summary.         
-AI coding assistants ship code faster than humans can review it. Under tight deadlines, software professionals often work and prompt in local languages. We therefore propose a multilingual agentic tool that tests whether a model gets security, logic, and reasoning requirements right, initially focusing on English and Hindi, then helps fix what breaks. It has two verification modes: answer verification, which checks the model's explanation against the source rule, and code verification, which runs the model's generated function against predefined tests. A shared test harness runs both.
-
-
-Outline of the solution.   
-	•	Problem: The same rule asked in English or Hindi may be preserved in one response and changed in another.    
-	•	Harm: A wrong explanation misleads people, and wrong code misapplies the rule every time it runs.     
-	•	Solution: An agentic workflow where specialised agents plan, probe, verify, and report, with deterministic tests as the final judge. The tool supports five language variants.   
-	•	Doc-grounded testing: most tools check generic bugs. Few auto-generate tests from specific, private, or newer docs to find where a model's knowledge is missing.      
-	•	Flow: Source rule → adversary draft → critic → human or AI review → one target → code execution and answer verifier → optional dispute flag → failure report.
-	•	Impact: Useful for teams in banking, insurance, government services, and edtech, where one rule mistranslated or miscoded affects many people. Inclusive, private and scalable to other Indian and international languages. The data sources can also be extended to images (for OCR), plain images, audio, and video. For this prototype, we will try to cover text from files and HTML apart from code.     
-	•	Unfair advantages: Blind-spot map plus fix, local open-source targets and an agentic version of the workflow.    
-The interface and code sandbox run locally; preflight and configured Copilot roles use the cloud. The adversary is two stages, a drafter and a critic. A dispute can flag disagreement but cannot upgrade a failure. The target stays one model at a time.
 
 ## 🎯 For Judges: Quick Start
 
@@ -545,20 +714,22 @@ export VERIFIER_PROVIDER=ollama VERIFIER_MODEL=gemma3:4b
 export DISPUTE_PROVIDER=off
 export TARGET_PROVIDER=ollama TARGET_MODEL=aya-expanse:8b
 export OLLAMA_BASE_URL=http://127.0.0.1:11434
-python3 -m cliosight.cli generate --languages en hi && python3 -m cliosight.cli review --languages en hi --approve && python3 -m cliosight.cli run --languages en hi && python3 -m cliosight.cli report
+python3 -m cliosight.cli generate --languages en hi
+python3 -m cliosight.cli review --languages en hi
+```
+
+Inspect the printed source, translations, facts and tests. Only after an
+actual human review, approve and execute:
+
+```bash
+python3 -m cliosight.cli review --languages en hi --approve
+python3 -m cliosight.cli run --languages en hi
+python3 -m cliosight.cli report
 ```
 
 Full documentation in `docs/findings/`: [INDEX.md](docs/findings/INDEX.md) for navigation
 
 ---
-
-## Overview
-
-This tool exposes where GenAI fails: **test systems for reliability, bias, fairness, and safety**, then help fix what you find.
-
-**Flow**: PRD → adversary draft → critic → human or AI review → one target → code execution plus an answer verifier → optional dispute flag → failure report → agentic fix proposals.
-
-The original logged demo called only the target. Pipeline roles are configurable; preflight always uses Copilot.
 
 ## Included Banking PRDs
 
@@ -632,21 +803,26 @@ python3 -m cliosight.cli --items data/items.json run --languages en hi
 ```
 
 The UI initially selects English and Hindi for generation, human or AI review,
-and runs. You can explicitly select other languages; selection is not evidence
-of language quality. Generation and each agent-loop candidate require only the
-selected translations. The CLI continues to generate all languages unless
-`--languages` is supplied. Human approval covers only the selected languages
-and their shared cases, and must follow an actual review. For an English/Hindi
-CLI agent loop, also pass `--languages en hi`; the CLI loop's existing default
-includes an additional language and requires it to be present and reviewed.
+and runs. Other languages remain available; selecting them is not evidence
+of language quality.
+
+#### Scope of an approval
+
+Generation and each agent-loop candidate require only the selected translations.
+The CLI generates all languages unless `--languages` is supplied. Human approval
+covers selected languages and shared cases, and must follow an actual review.
+
+For an English/Hindi agent loop, pass `--languages en hi`; its CLI default
+includes an additional language.
 
 The AI reviewer sees the rule, facts, cases and selected prompts. Rejections,
 malformed responses and modified deterministic contracts block approval.
 Approvals store the reviewer and per-language fingerprints; changes to the
 shared rule or cases, or that language's prompts, invalidate them. AI review
 can miss arithmetic and translation errors and is not native-speaker review.
-Human `review --approve` remains separate. Select languages in the UI for
-generation, review, normal runs and the resumable loop.
+Human `review --approve` remains separate.
+
+#### Limits of automatic verdicts
 
 The answer verifier rejects malformed or incomplete fact judgments instead of
 scoring them as target results. Its deterministic number gate recognizes
@@ -654,13 +830,17 @@ numeric digits, including Devanagari digits, but not numbers written as words
 or equivalent derived quantities. Those answers may be marked incorrectly;
 review the original response and do not treat an automatic verdict as proof.
 
+#### Baseline and mitigation
+
 The normal CLI and UI baseline supplies the source rule for answer questions.
 Code tasks retain their reviewed specification. `run --blind-answers` omits
 the rule from answer baselines; blind failures must not be presented as a
 fair test of knowledge of a fictional rule. The optional `fix` rerun supplies
 the rule to both kinds.
 
-To run them separately against a target's generated **code**, first review a
+#### Separate late-fee reference run
+
+To run reference cases separately against a target's generated **code**, first review a
 generated late-fee item and confirm that each selected task asks for
 `calculate_late_fee(balance, payment_missed)` in that order, using the
 statement-date balance and a boolean missed-payment flag. The item must use
@@ -679,6 +859,8 @@ reference cases or validation change.
 Use it only after authorizing the target and its data handling. Results go to
 a new file without changing the generated item or its tests; an existing
 output file is never overwritten. Select and review the languages before use.
+
+#### Non-approving review assistance
 
 The optional `review-assist` feature targets deferred languages, not this
 English/Hindi workflow. It uses local models, including one licensed CC BY-NC
@@ -744,8 +926,10 @@ Cliosight automatically; saved files remain available after a server restart.
 
 Install Ollama and make the required local models available before running.
 The optional Phi-4 dispute audit is off by default. No API key is required for
-the default lineup. Sarvam 30B may be slow or memory-intensive on a 32 GB
-laptop; Nemotron is an alternative drafter, not a proven equivalent.
+the default local lineup, but generation still requires the authenticated
+Copilot CLI and its cloud preflight. Sarvam 30B may be slow or
+memory-intensive on a 32 GB laptop; Nemotron is an alternative drafter, not a
+proven equivalent.
 
 Code verification also requires a running local Docker engine and the pinned image below.
 The verifier never downloads an image automatically and fails closed if Docker or the
@@ -786,7 +970,145 @@ python3 -m cliosight.cli ui
 # optional: python3 -m cliosight.cli ui --open
 ```
 
-Open http://127.0.0.1:8765. The local lineup is the default; environment variables may override it. The optional dispute audit defaults to off. The page saves the adversary, critic, verifier, dispute and target selections in `runs/ui_config.json` and reloads them for the UI server. Older saved files without a target retain the environment/default target. There is no target queue, and choices cannot be changed while a job runs. "Use mock pipeline models" selects a mock target as well, but preflight still uses Copilot. Legacy saved configurations with unsupported providers fail explicitly at startup; edit the indicated configuration file to choose Ollama or Copilot before restarting.
+Sign in to Cliosight at `http://127.0.0.1:5000`, then select **GenAI stress
+testing** in its header. Use **Cliosight home** in the GenAI header to return.
+The shared UI and every HTTP API request require the configured owner account;
+unauthenticated access redirects to sign-in. Start
+Cliosight and set `CLIOSIGHT_GENAI_UI_OWNER_ID` to that account's numeric ID,
+or use the configured `CLIOSIGHT_A2A_REPORT_OWNER_ID` as the default. Access
+fails closed if the owner or Cliosight service is unavailable. Use `127.0.0.1`
+for both apps; `localhost` has a different browser cookie scope.
+
+For an existing installation, look up the intended account's ID from the
+repository root, using the same `CLIOSIGHT_INSTANCE` value as the Cliosight
+process if it is customized:
+
+```bash
+python - <<'PY'
+import os
+import sqlite3
+from pathlib import Path
+
+db = Path(os.environ.get("CLIOSIGHT_INSTANCE", "instance")) / "app.sqlite3"
+with sqlite3.connect(db.resolve().as_uri() + "?mode=ro", uri=True) as con:
+    row = con.execute("SELECT id FROM users WHERE username = ?", (input("Username: "),)).fetchone()
+    if row is None:
+        raise SystemExit("Account not found.")
+    print("Owner ID:", row[0])
+PY
+```
+
+Set `CLIOSIGHT_GENAI_UI_OWNER_ID` to that ID **before starting Cliosight**.
+On a new, empty database, the first registered account has ID 1.
+
+The UI binds only to `127.0.0.1`. This local access check does not isolate
+files or CLI/SDK execution from other users of the same machine and is not
+intended for exposure to the internet. The local lineup is the default;
+environment variables may override it. The optional dispute audit defaults to off.
+The workflow navigation shows the selected step and the activity panel shows
+the current job state. Optional dispute, sampling, reference-benchmark and
+agent-loop controls are in expandable sections.
+
+### Baseline creation
+
+Select **Create baseline** in the GenAI header. This separate, manual workflow
+uses a new fictional loyalty-points rule, not existing Easy rules or cases.
+Case-set review and answer-language review are separate stages:
+
+- **Case set:** Copilot drafts English, Hindi and Hinglish prompts. GPT-6.3 Astra
+  and Claude Opus 5.5 review the cases. If they disagree, Gemini 4 Hydrogen
+  independently casts the deciding vote; if it cannot decide or fails, human
+  approval of the rule and each question/task pair is required. Two rejections
+  block freezing. The owner can explicitly use a majority AI approval instead
+  of manual case approvals. AI approval is recorded as AI, not human, and may
+  miss errors.
+- **Target answers:** Gemini 4 Hydrogen is the only AI language reviewer for
+new baseline runs; GPT-6.3 Astra is not a second answer reviewer. An issue,
+uncertainty or internally inconsistent review flags the answer for human
+attention. Every answer still requires human review before reporting. Previously
+completed runs retain their original reviewers and decisions.
+
+Editing a prompt invalidates its approval, AI case approval and both AI reviews;
+a manual review also clears any prior AI case approval. Historical frozen sets
+with only one review remain readable but require a new case set before running.
+Use the split and language filters to focus the review. Unsaved prompt edits
+remain in the page while filtering and must be saved or discarded before AI
+review or freezing; leaving the page warns about unsaved edits.
+Manually approved prompts collapse and the next pending item receives focus.
+Generation, review and answer-language advisories send the fictional material
+to Copilot and may consume credits. They require explicit confirmation.
+
+The frozen pilot has 10 development and 10 held-out item counts per language.
+Each split produces 30 answer and 30 code records. Code prompts all exercise
+the same rule; the pilot does not establish broad domain or language ability.
+Use development results for iteration and reserve held-out results for final
+comparison. Run each model or candidate on the same frozen cases and settings.
+Both splits use the same rule and languages but different item counts. Viewing
+or using held-out results to guide changes weakens their independence; a fresh
+unseen set provides stronger final evidence.
+Current counts include zero and the 4-to-5 rule boundary. Broader edge-case
+coverage, including invalid and very large inputs and language ambiguities,
+remains future work: define expected behavior and review new cases separately
+without changing the frozen baseline.
+The target must be a downloaded local Ollama model; the run records its digest
+and checks it again at completion. Code checks require the configured Docker
+sandbox. Answer checks assess the numeric result; if the language reviewer
+finds an issue, is unsure, or returns an internally inconsistent decision,
+the answer is flagged for human review and the human decision also determines
+whether it passes. Other malformed reviews still fail the run explicitly.
+After approving and freezing a case set, **Run selected split once** starts
+one manual run. Development is selected by default and `qwen3:8b` is selected
+if it is available locally; another downloaded model can be chosen. The run
+requires explicit Copilot consent and is not scheduled or retried automatically.
+The run button is disabled while any job is active.
+The status bar counts completed baseline checks as they are saved; reaching
+the total does not mean the final run validation has finished.
+**Stop baseline job** stops baseline generation, case review or a baseline run
+after its current model request or sandbox check finishes; it does not interrupt
+that operation. Completed records are retained in a stopped, unreportable run.
+In-flight Copilot requests may still complete or incur charges.
+Each answer has one Copilot language assessment, by Gemini 4 Hydrogen
+(30 calls per split); review its language and
+faithfulness to the rule yourself before explicitly sending its completed report
+to Cliosight. The baseline page highlights completed runs with outstanding
+reviews for the selected case set and links directly to their results. Reporting
+sends the rule, prompts, target responses and reviews. Incomplete runs cannot
+be reported. Each answer report separately records whether a human reviewed it
+and whether the reviewers flagged it for human attention; every answer still
+requires human review before reporting. In Results and language review, reviewer
+flags remain visible after review and can be filtered. To remove a local run,
+including one already reported, select it and choose **Delete selected run**.
+Deletion requires confirmation. Completed runs can be deleted while another
+baseline run is active; other jobs and unfinished runs must wait. Deletion does
+not delete Cliosight reports, datasets or reporting history. No baseline run is scheduled or started automatically, and
+testing does not fine-tune or guarantee improvement of a model.
+
+### Saved model and review choices
+
+The page saves model choices in `runs/ui_config.json`. Older files without
+a target keep the environment/default target. Unsupported saved providers
+fail explicitly at startup; correct the indicated file before restarting.
+
+Review dropdowns appear beside selected languages. Their requirements are
+saved separately per difficulty; selecting one does not perform review.
+Dropdowns share consistent text sizing, spaced arrows and right-aligned
+language-review controls.
+
+### Interactive runs and sampling
+
+The interactive UI runs one target at a time; it is not the multi-target
+automation queue. Choices cannot change while a job runs.
+
+**Planned:** Extend the stop control to other GenAI jobs and support immediate
+interruption. Safely interrupting work requires isolated execution,
+preserving partial results and cleaning up sandbox resources. In-flight remote
+requests may still complete or incur charges. This control is not yet available.
+
+Temperature controls variation and seed helps repeatability for Ollama.
+Neither guarantees identical output. Copilot ignores both in this implementation.
+
+**Use mock pipeline models** also selects a mock target. Mandatory preflight
+still uses Copilot.
 
 At the top of the UI, **Rule difficulty** selects an editable example: easy (a
 single fee threshold), medium (two fee thresholds), or hard (quarterly deposit
@@ -864,7 +1186,7 @@ in the Cliosight repository root and is registered by the host app using four
 explicit environment variables. A2A TCK validation remains pending; see
 [docs/A2A_REPORTING_CLIENT.md](docs/A2A_REPORTING_CLIENT.md) for the payload
 schema and exact request contract, and
-[A2A_REPORTING_RECEIVER.md](../../A2A_REPORTING_RECEIVER.md) for host
+[A2A_REPORTING_RECEIVER.md](../../docs/A2A_REPORTING_RECEIVER.md) for host
 registration, comparison, and backup details.
 
 To report every completed run automatically, set these in the environment that
@@ -883,7 +1205,10 @@ python -m cliosight.cli ui
 # Generate tests from PRDs
 python3 -m cliosight.cli generate --languages en hi
 
-# Review translations and test cases
+# Inspect the source, translations, facts and tests
+python3 -m cliosight.cli review --languages en hi
+
+# Only after human review, approve the selected languages
 python3 -m cliosight.cli review --languages en hi --approve
 
 # Baseline: test against target model
