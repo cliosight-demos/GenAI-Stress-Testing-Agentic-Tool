@@ -82,7 +82,7 @@ confirmed corrections to the source rule; use a copy when necessary. The
 Markdown report is local; sending results to Cliosight is separate and requires
 [A2A configuration](integrations/genai-stress-testing/docs/A2A_REPORTING_CLIENT.md).
 
-## Solution overview and key features
+## Solution overview and key features (tentative system design decisions)
 
 - **Cliosight integration:** reporting and automation bring results together;
   connecting them into an improvement loop is future work.
