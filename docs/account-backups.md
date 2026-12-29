@@ -14,11 +14,13 @@ explicitly marks Jupyter working-copy files, standalone WorkflowRunner state,
 the separate A2A reporting database, MySQL schema/credential state as
 `not_included`; unregistered MySQL schemas and older backup artifacts are
 likewise not included, and none of these stores is claimed to be absent.
+
 Registered MySQL dataset values are archived as validated logical rows and
 restore as SQLite datasets with fresh storage identity. This does not recreate
 a MySQL schema or credentials.
 The application database, MySQL datasets and archive filesystem are captured
 separately, without a distributed point-in-time snapshot.
+
 SQLite dataset values must be text: backup fails rather than converting NULL or
 binary values into lossy CSV. MySQL datasets use the application's CSV reader;
 CSV cannot distinguish NULL from an empty string if the MySQL schema has been
@@ -30,6 +32,7 @@ access is session- and owner-scoped. The sidecar metadata is authenticated with
 the app session-signing key and the archive is re-verified before listing,
 verification or download. No deletion/retention API exists; when the 2 GiB
 per-account cap is reached, new backups fail without deleting old ones.
+
 Backup creation and listing require POSIX file locking. If a process stops
 while publishing an archive, an incomplete pair is reported as an error;
 existing artifacts are not silently removed.
@@ -124,6 +127,7 @@ running app-managed automation and row-summary work is cancelled rather than res
 jobs are marked failed and must be submitted again; saved models are restored
 to the target account. For v1/v2/v5 full-account archives, restore fails before writing if
 separate WorkflowRunner state or notebook working-copy files are present.
+
 Archives declaring a present reporting database are also rejected before
 opening a restore target, even when that database contained no records for the
 owner. Reporting history is export and verification only; no reporting restore,

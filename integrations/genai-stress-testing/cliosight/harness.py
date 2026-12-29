@@ -21,7 +21,8 @@ FIX_SUFFIX = (
 
 
 def run(items, kinds=("answer", "code"), langs=None, fix=False, only=None, temperature=0.0, seed=0,
-        prompt_addition=None, ground_answers=False, checkpoint_path=None, resume=False):
+        prompt_addition=None, ground_answers=False, checkpoint_path=None, resume=False, review_policy="either",
+        review_policies=None):
     """Send every reviewed item to the target model and verify the response.
 
     only: optional set of (rule_id, lang, kind) to run, used when re-running failures.
@@ -32,10 +33,11 @@ def run(items, kinds=("answer", "code"), langs=None, fix=False, only=None, tempe
     if resume and checkpoint_path is None:
         raise ValueError("A checkpoint path is required to resume")
     if checkpoint_path is None:
-        return _run(items, kinds, langs, fix, only, temperature, seed, prompt_addition, ground_answers)
+        return _run(items, kinds, langs, fix, only, temperature, seed, prompt_addition, ground_answers,
+                    review_policy=review_policy, review_policies=review_policies)
     with _checkpoint_lock(os.fspath(checkpoint_path)):
         return _run(items, kinds, langs, fix, only, temperature, seed, prompt_addition, ground_answers,
-                    os.fspath(checkpoint_path), resume)
+                    os.fspath(checkpoint_path), resume, review_policy, review_policies)
 
 
 @contextlib.contextmanager
@@ -80,18 +82,21 @@ def _implementation_fingerprint():
 
 
 def _run(items, kinds, langs, fix, only, temperature, seed, prompt_addition, ground_answers,
-         checkpoint_path=None, resume=False):
+         checkpoint_path=None, resume=False, review_policy="either", review_policies=None):
     kinds = tuple(kinds)
     selected_langs = list(LANGS if langs is None else langs)
     if not selected_langs or len(set(selected_langs)) != len(selected_langs) or any(lang not in LANGS for lang in selected_langs):
         raise ValueError("Select one or more distinct supported languages")
     if prompt_addition is not None and (not isinstance(prompt_addition, str) or not prompt_addition.strip()):
         raise ValueError("Prompt addition must be a non-empty string")
+    selected_policies = adversary.review_policy_map(selected_langs, review_policy, review_policies)
     for item in items:
         if item.get("rule_difficulty") is not None and item["rule_difficulty"] not in ("easy", "medium", "hard", "custom"):
             raise ValueError("Item %r has an invalid rule difficulty" % item["rule_id"])
-        if not adversary.reviewed_for(item, selected_langs):
-            raise RuntimeError("Item %r has not been reviewed; run `review --approve` first." % item["rule_id"])
+        for lang, policy in selected_policies.items():
+            if not adversary.reviewed_for(item, [lang], policy):
+                raise RuntimeError("Item %r has not been reviewed under the %s policy for %s."
+                                   % (item["rule_id"], policy, lang))
         if "code" in kinds and "require_int_return" in item and type(item["require_int_return"]) is not bool:
             raise ValueError("Item %r require_int_return must be a boolean" % item["rule_id"])
         for kind in kinds:
@@ -119,6 +124,12 @@ def _run(items, kinds, langs, fix, only, temperature, seed, prompt_addition, gro
             "num_ctx": os.environ.get("OLLAMA_NUM_CTX", "8192"),
             "implementation": _implementation_fingerprint(),
         }
+        if os.environ.get("VERIFIER_MODEL_DIGEST") is not None:
+            configuration["verifier_model_digest"] = os.environ["VERIFIER_MODEL_DIGEST"]
+        if review_policy != "either":
+            configuration["review_policy"] = review_policy
+        if review_policies is not None:
+            configuration["review_policies"] = selected_policies
         config_hash = hashlib.sha256(
             json.dumps(configuration, sort_keys=True, ensure_ascii=True).encode("utf-8")
         ).hexdigest()
@@ -195,6 +206,8 @@ def _run(items, kinds, langs, fix, only, temperature, seed, prompt_addition, gro
                         "verifier": "%s:%s" % verifier,
                         "dispute": "%s:%s" % dispute,
                     }
+                    if os.environ.get("VERIFIER_MODEL_DIGEST") is not None:
+                        verification["verifier_model_digest"] = os.environ["VERIFIER_MODEL_DIGEST"]
                     verdict = verify_answer.verify(response, item["rule_text"], item["facts"])
                 else:
                     verification = {"method": "sandboxed-code-checks"}
@@ -230,7 +243,8 @@ def _run(items, kinds, langs, fix, only, temperature, seed, prompt_addition, gro
                 completed_index += 1
                 if checkpoint is not None:
                     _write_checkpoint(checkpoint_path, checkpoint)
-                print("%-12s %-9s %-6s %s" % (item["rule_id"], lang, kind, "PASS" if verdict["pass"] else "FAIL"))
+                status = "REVIEW" if verdict.get("disputed") else "PASS" if verdict["pass"] else "FAIL"
+                print("%-12s %-9s %-6s %s" % (item["rule_id"], lang, kind, status))
     if completed_index != len(records):
         raise ValueError("Checkpoint contains extra records")
     if records and os.environ.get("CLIOSIGHT_AUTO_REPORT", "0") == "1":

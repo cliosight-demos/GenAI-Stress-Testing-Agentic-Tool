@@ -4,6 +4,7 @@ import tempfile
 import unittest
 import urllib.error
 from pathlib import Path
+from unittest.mock import patch
 
 from cliosight import harness, web
 from cliosight.sdk import GenAIStressClient, build_scoreboard
@@ -68,12 +69,15 @@ class ClientApiTests(unittest.TestCase):
         self.previous_app = web.APP
         web.APP = web.App()
         web.APP.history = str(Path(self.temporary.name) / "history")
+        self.auth = patch.object(web, "authorize", return_value=200)
+        self.auth.start()
         self.httpd = web.serve("127.0.0.1", 0, block=False, load_config=False)
         self.client = GenAIStressClient("http://127.0.0.1:%s" % self.httpd.server_address[1])
 
     def tearDown(self):
         self.httpd.shutdown()
         self.httpd.server_close()
+        self.auth.stop()
         web.APP = self.previous_app
         self.temporary.cleanup()
 
@@ -101,7 +105,7 @@ class ClientApiTests(unittest.TestCase):
             main_page = response.read().decode()
         self.assertIn('id="theme-toggle"', main_page)
         self.assertIn('aria-pressed="false"', main_page)
-        self.assertIn('href="/python-sdk">Open Python SDK docs</a>', main_page)
+        self.assertIn('href="/python-sdk">Python SDK Docs</a>', main_page)
         with self.client._http.open(self.client.base_url + "/python-sdk") as response:
             page = response.read().decode()
         self.assertIn("GenAIStressClient", page)

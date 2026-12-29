@@ -8,9 +8,23 @@
     <p>Create, review, edit, and save trigger, job, and workflow definitions.</p>
   </div>
 </div>
-<section class="card">
-  <h2>Start with a description</h2>
-  <p>The local model creates a draft only. Review and edit the JSON before saving.
+<section class="card" aria-labelledby="automation-building-blocks">
+  <h2 id="automation-building-blocks">How automation fits together</h2>
+  <ol class="automation-flow">
+    <li><strong>Trigger</strong><span>When to start</span><a href="#run-workflows">Configure</a></li>
+    <li><strong>Workflow</strong><span>Order and inputs</span><a href="#create-config" data-config-kind="workflow">Configure</a></li>
+    <li><strong>Jobs</strong><span>Built-in actions</span><a href="#create-config" data-config-kind="job">Configure</a></li>
+    <li><strong>Runs</strong><span>Status and outputs</span><a href="#workflow-runs">View</a></li>
+  </ol>
+  <p>SQL jobs, notebook functions, reusable job references and database triggers:
+    <strong>planned, not configurable yet</strong>.</p>
+  <p>GenAI: <strong>generate → review → run → A2A report</strong>, Easy through Hard.
+    Human-required cases pause for your approval. Cleanup remains planned.</p>
+</section>
+<section class="card" id="create-config">
+  <h2>Create a draft</h2>
+  <p>Choose a local-model draft from your description or start from an example.
+    Review and edit the JSON before saving.
     Job drafts include every supported parameter for the selected operation with
     blank placeholders. Fill required values and replace or remove unused
     optional placeholders before saving. Trigger SQL is stored as configuration;
@@ -64,24 +78,53 @@
     <p>For example, set <code>target_column</code> to the outcome column,
       provide feature names in the numeric and categorical lists, and choose
       valid values such as <code>"median"</code> for imputation and
-      <code>"standard"</code> for scaling. Select Job and click
-      <strong>Start from an example</strong> to load a completed version.</p>
+      <code>"standard"</code> for scaling. Select Job, choose
+      <strong>Example for selected config type</strong>, and click
+      <strong>Generate draft</strong> to load a completed version.</p>
   </details>
   <label for="config-prompt">What should it do?</label>
   <textarea id="config-prompt" rows="4" maxlength="2000"
     placeholder="For example: When a contact's stage changes, record the new stage and start time."></textarea>
-  <div class="action-row">
+  <div class="action-row draft-actions">
+    <label class="draft-source-label" for="draft-source">Draft source
+      <select id="draft-source">
+        <option value="model">Local model from description</option>
+        <option value="example">Example for selected config type</option>
+        <option value="integrity">Integrity checks</option>
+        <option value="backup">Database backup</option>
+        <option value="daily_easy">Easy model scores</option>
+        <option value="genai_pipeline">GenAI pipeline</option>
+        <option value="genai_summary">GenAI day summary</option>
+      </select>
+    </label>
     <button id="generate-draft" type="button">Generate draft</button>
-    <button id="load-example" class="secondary" type="button">Start from an example</button>
-    <button id="load-integrity-example" class="secondary" type="button">Configure integrity checks</button>
-    <button id="load-backup-example" class="secondary" type="button">Configure database backup</button>
   </div>
+  <p>Only the local-model option uses the description. The other options load
+    examples; the named examples are workflows.</p>
+  <p>The GenAI pipeline uses Copilot cloud calls and may consume credits. Saving an example
+    does not run or schedule it; a manual run requires explicit cloud opt-in. The new
+    draft uses two case reviewers and two answer reviewers even for Easy. Its defaults
+    are one target per tier and three languages; review them before running.</p>
+  <details class="automation-examples">
+  <summary>About the workflow examples</summary>
   <p>The integrity example is a partial read-only check. Choose checks in its
     settings, save it, then use Run and schedule workflows below. Nothing runs
     or is scheduled until you configure it.</p>
   <p>The database backup example creates an unencrypted, scoped account archive;
     it excludes working copies and external state. Review its coverage before
     relying on it. It is not scheduled automatically.</p>
+  <p>Easy scores require saved reviewed cases for all five languages and eight
+    installed local targets; choose a review policy in each target job. This
+    does not generate cases or send A2A reports and is not scheduled automatically.</p>
+  <p>The GenAI pipeline generates its own cases for each level, including Kannlish.
+    Configure languages, review policies, roles and targets in each job.
+    Saving does not run or schedule it. Run manually with
+    <code>{"allow_copilot": true}</code> only when you accept cloud data transfer
+    and credit usage. The worker must belong to the configured A2A reporting account.</p>
+  <p>The day summary reads one chosen detailed dataset and saves a separate report;
+    it never deletes data. Use the dataset ID as a workflow input. It defaults
+    to yesterday in India; rerun after late arrivals and check other datasets.</p>
+  </details>
   <p id="draft-status" role="status" aria-live="polite"></p>
 </section>
 <section class="card" id="config-editor" hidden>
@@ -119,7 +162,7 @@
     </table>
   </div>
 </section>
-<section class="card">
+<section class="card" id="run-workflows">
   <h2>Run and schedule workflows</h2>
   <p>A saved workflow can start in four ways: when you run it now, on a schedule,
     when an event happens (a report or dataset changes, an email arrives, or your
@@ -174,7 +217,7 @@
     </table>
   </div>
 </section>
-<section class="card">
+<section class="card" id="workflow-runs">
   <div class="page-heading">
     <h2>Runs</h2>
     <button id="refresh-runs" class="secondary" type="button">Refresh</button>
@@ -187,6 +230,24 @@
     </table>
   </div>
   <pre id="run-detail" class="run-detail" hidden></pre>
+  <section id="genai-review" hidden aria-labelledby="genai-review-title">
+    <h3 id="genai-review-title">Review GenAI cases</h3>
+    <p id="genai-review-help"></p>
+    <pre id="genai-review-cases" class="run-detail"></pre>
+    <label class="checkbox-label"><input id="genai-review-confirm" type="checkbox">
+      I reviewed the source rule, facts, tests and every required language shown above.</label>
+    <button id="genai-review-approve" type="button" disabled>Approve required languages</button>
+    <p>Approval does not resume the workflow. Select Resume when ready.</p>
+  </section>
+  <section id="genai-answer-review" hidden aria-labelledby="genai-answer-review-title">
+    <h3 id="genai-answer-review-title">Review disputed GenAI answers</h3>
+    <p>Review the rule, response, and both Copilot opinions. Each decision determines the reported result.</p>
+    <div id="genai-answer-review-items"></div>
+    <label class="checkbox-label"><input id="genai-answer-review-confirm" type="checkbox">
+      I reviewed every disputed answer and its source rule.</label>
+    <button id="genai-answer-review-submit" type="button" disabled>Save answer reviews</button>
+    <p>Saving does not resume the workflow. Select Resume when ready.</p>
+  </section>
 </section>
 <section class="card">
   <h2>Recent events</h2>
@@ -198,7 +259,7 @@
   </div>
   <p>Archive all recent events to clear this list. Archives expire after the chosen
     duration and are deleted by the running automation worker, normally within an hour.
-    Downloads and backups are not deleted automatically.</p>
+    You can also delete an archive early. Downloads and backups are separate copies.</p>
   <button id="archive-events" type="button">Archive recent events</button>
   <p id="event-archive-status" role="status" aria-live="polite"></p>
   <div class="table-wrap">

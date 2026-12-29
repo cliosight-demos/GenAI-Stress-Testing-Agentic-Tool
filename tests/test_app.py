@@ -15,14 +15,15 @@ import unittest
 import uuid
 import zipfile
 from pathlib import Path
+from urllib.parse import parse_qs, urlsplit
 from unittest.mock import patch
 
 import pandas as pd
 import requests
 import nbformat
 import app as app_module
-import account_backup
-import account_integrity
+from cliosight_app.accounts import account_backup
+from cliosight_app.accounts import account_integrity
 from werkzeug.serving import make_server
 
 from app import app, db, init_db, query_csv
@@ -159,7 +160,7 @@ class PrototypeTests(unittest.TestCase):
         response = self.post(client, "/register", {"username": username, "password": "password123"})
         self.assertIn(b"Account created", response.data)
         response = self.post(client, "/login", {"username": username, "password": "password123"})
-        self.assertIn(b"<h1>Reports</h1>", response.data)
+        self.assertIn(b"<h1>Data Analysis</h1>", response.data)
 
     def upload(self, client):
         response = self.post(client, "/datasets", {
@@ -207,13 +208,13 @@ class PrototypeTests(unittest.TestCase):
         self.assertEqual(self.client.post("/database-export/sqlite").status_code, 400)
         response = self.post(self.client, "/database-export/mysql")
         self.assertEqual(response.status_code, 404)
-        with patch.dict("security_settings.ENDPOINT_REQUESTS_PER_MINUTE", {"download_database_export": 10}):
+        with patch.dict('cliosight_app.security_settings.ENDPOINT_REQUESTS_PER_MINUTE', {"download_database_export": 10}):
             self.assertEqual(self.post(self.client, "/database-export/postgresql").status_code, 404)
 
     def test_database_export_fails_for_missing_tables_and_size_limit(self):
         self.account(self.client, "alice")
         dataset_id = self.upload(self.client)
-        with patch("account_backup.MAX_DATABASE_EXPORT_BYTES", 10):
+        with patch('cliosight_app.accounts.account_backup.MAX_DATABASE_EXPORT_BYTES', 10):
             response = self.post(self.client, "/database-export/sqlite")
             self.assertEqual(response.status_code, 503)
             self.assertNotEqual(response.mimetype, "application/zip")
@@ -225,7 +226,7 @@ class PrototypeTests(unittest.TestCase):
         self.assertNotEqual(response.mimetype, "application/zip")
 
     def test_database_export_mysql_uses_owned_storage_and_surfaces_failure(self):
-        import mysql_storage
+        from cliosight_app.data import mysql_storage
 
         self.account(self.client, "alice")
         other = app.test_client()
@@ -591,6 +592,104 @@ class PrototypeTests(unittest.TestCase):
         )
         self.assertEqual(response.status_code, 503)
 
+    def test_live_scoreboard_reports_owner_scoped_complete_runs(self):
+        from a2a_reporting import _initialize_database, _insert_or_get_task
+        from tests.test_a2a_reporting import A2AReportingReceiverTests as Fixtures
+
+        self.assertEqual(self.client.get("/api/stress-scoreboard").status_code, 401)
+        self.account(self.client, "alice")
+        other = app.test_client()
+        self.account(other, "bob")
+        report_db = Path(self.directory.name).resolve() / "reporting.sqlite3"
+        _initialize_database(report_db)
+        payload = Fixtures.detailed_metrics()
+        payload.update(schema_version=3, run_id="original-run", workload="complete-run")
+        _insert_or_get_task(report_db, 1, payload)
+        _insert_or_get_task(report_db, 1, Fixtures.metrics("old-aggregate"))
+        with patch.dict(app.config, {"A2A_REPORTING_DATABASE": report_db}):
+            response = self.client.get("/api/stress-scoreboard")
+            self.assertEqual(response.status_code, 200)
+            self.assertEqual(response.headers["Cache-Control"], "no-store")
+            self.assertEqual(len(response.json["runs"]), 1)
+            run = response.json["runs"][0]
+            self.assertEqual((run["passed"], run["tests"], run["score_percent"]), (0, 1, 0))
+            self.assertEqual(run["model"], payload["model"])
+            self.assertEqual(self.client.get(run["report_url"]).status_code, 200)
+            self.assertEqual(other.get("/api/stress-scoreboard").json["runs"], [])
+            next_payload = json.loads(json.dumps(payload))
+            next_payload["run_id"] = "next-run"
+            next_payload["records"][0]["run_id"] = "next-run"
+            next_payload["records"][0]["verdict"]["pass"] = True
+            next_payload["failure_count"] = 0
+            _insert_or_get_task(report_db, 1, next_payload)
+            refreshed = self.client.get("/api/stress-scoreboard").json["runs"]
+            self.assertEqual(len(refreshed), 2)
+            self.assertEqual(next(row["score_percent"] for row in refreshed if row["run_id"] == "next-run"), 100)
+            with sqlite3.connect(report_db) as connection:
+                connection.execute("UPDATE a2a_reporting_tasks SET payload_json='not json'")
+            self.assertEqual(self.client.get("/api/stress-scoreboard").status_code, 503)
+
+    def test_scoreboard_explains_available_filters(self):
+        self.account(self.client, "alice")
+        response = self.client.get("/stress-scoreboard")
+        self.assertEqual(response.status_code, 200)
+        for control in ("source", "model", "difficulty", "language"):
+            self.assertIn(('id="scoreboard-%s"' % control).encode(), response.data)
+        self.assertIn(b"excluded when either filter is selected", response.data)
+        for count in ("visible", "run", "demo"):
+            self.assertIn(('id="scoreboard-%s-count"' % count).encode(), response.data)
+        self.assertIn(b"not a matched-case comparison", response.data)
+        self.assertIn(b'aria-label="Scoreboard pages above results"', response.data)
+        self.assertIn(b'aria-label="Scoreboard pages below chart"', response.data)
+
+    def test_live_scoreboard_fails_if_receiver_not_configured(self):
+        self.account(self.client, "alice")
+        with patch.dict(app.config, {"A2A_REPORTING_DATABASE": None}):
+            self.assertEqual(self.client.get("/api/stress-scoreboard").status_code, 503)
+
+    def test_live_scoreboard_includes_only_owned_demo_aggregates(self):
+        from a2a_reporting import _initialize_database
+
+        self.account(self.client, "alice")
+        other = app.test_client()
+        self.account(other, "bob")
+        report_db = Path(self.directory.name).resolve() / "reporting.sqlite3"
+        _initialize_database(report_db)
+        header = ",".join(app_module.stress_test_dataset.DEMO_SUMMARY_COLUMNS)
+        content = header + "\n2026-12-23,Historical demo,model-a,Easy,Report name,en,2,1,3,66.67\n"
+        with app.app_context():
+            dataset_id = app_module.create_dataset_record("demo.csv", content, 1)
+            db().execute("UPDATE datasets SET stress_demo_scoreboard=1 WHERE id=?", (dataset_id,))
+            db().commit()
+        with patch.dict(app.config, {"A2A_REPORTING_DATABASE": report_db}):
+            response = self.client.get("/api/stress-scoreboard")
+            self.assertEqual(response.status_code, 200)
+            group = response.json["demo_groups"][0]
+            self.assertEqual((group["passed"], group["tests"], group["score_percent"]), (2, 3, 66.67))
+            self.assertEqual((group["difficulty"], group["language"]), ("Easy", "en"))
+            self.assertEqual(self.client.get(group["report_url"]).status_code, 200)
+            self.assertEqual(other.get("/api/stress-scoreboard").json["demo_groups"], [])
+            with app.app_context():
+                db().execute("UPDATE datasets SET content=? WHERE id=?", (content.replace(",2,1,3,", ",2,2,3,"), dataset_id))
+                db().commit()
+            self.assertEqual(self.client.get("/api/stress-scoreboard").status_code, 503)
+
+    def test_demo_scoreboard_source_migration_preserves_owner(self):
+        self.account(self.client, "alice")
+        with app.app_context():
+            dataset_id = app_module.create_dataset_record("demo.csv", "value\n1\n", 1)
+            db().execute("CREATE TABLE stress_demo_scoreboard_sources (dataset_id INTEGER, owner_id INTEGER)")
+            db().execute("INSERT INTO stress_demo_scoreboard_sources VALUES (?, ?)", (dataset_id, 1))
+            db().commit()
+        init_db()
+        with app.app_context():
+            self.assertEqual(db().execute(
+                "SELECT stress_demo_scoreboard FROM datasets WHERE id=?", (dataset_id,)
+            ).fetchone()[0], 1)
+            self.assertIsNone(db().execute(
+                "SELECT 1 FROM sqlite_master WHERE name='stress_demo_scoreboard_sources'"
+            ).fetchone())
+
     def test_mysql_integrity_reads_only_owned_datasets_and_fails_closed(self):
         self.account(self.client, "alice")
         other = app.test_client()
@@ -616,7 +715,7 @@ class PrototypeTests(unittest.TestCase):
             self.assertEqual(response.status_code, 503)
 
     def test_mysql_integrity_fails_if_storage_unavailable(self):
-        import mysql_storage
+        from cliosight_app.data import mysql_storage
 
         self.account(self.client, "alice")
         with app.app_context():
@@ -662,13 +761,13 @@ class PrototypeTests(unittest.TestCase):
         self.account(self.client, "alice")
         path = "/notebooks/automation_demo.ipynb"
         opened = self.post(self.client, path + "/open")
-        self.assertIn(b"http://localhost:8889/lab/tree/automation_demo.ipynb", opened.data)
+        self.assertIn(b"http://localhost:8889/lab/tree/notebooks/automation_demo.ipynb", opened.data)
         self.assertNotIn(b"Notebook password", self.client.get("/").data)
         self.assertEqual(self.post(self.client, "/notebooks/unknown.ipynb/open").status_code, 404)
         download = path + "/download"
         self.assertIn(f'href="{download}">Download</a>'.encode(), self.client.get("/").data)
         with self.client.get(download) as response:
-            self.assertEqual(response.data, (Path(__file__).resolve().parents[1] / "automation_demo.ipynb").read_bytes())
+            self.assertEqual(response.data, (Path(__file__).resolve().parents[1] / "notebooks" / "automation_demo.ipynb").read_bytes())
             self.assertIn("attachment; filename=automation_demo.ipynb", response.headers["Content-Disposition"])
         self.assertEqual(self.client.get("/notebooks/unknown.ipynb/download").status_code, 404)
         with patch.dict("app.SECURITY", {"HOSTED": True}):
@@ -679,9 +778,10 @@ class PrototypeTests(unittest.TestCase):
         name = "automation_demo.ipynb"
         path = f"/notebooks/demos/{name}/hide"
         with patch("app.ROOT", Path(self.directory.name).resolve()) as root:
-            original = root / name
+            original = root / "notebooks" / name
+            original.parent.mkdir()
             original.write_bytes(b"unchanged")
-            with patch("notebook_storage.MAX_NOTEBOOKS", 1):
+            with patch('cliosight_app.notebooks.notebook_storage.MAX_NOTEBOOKS', 1):
                 self.assertIn(f'action="{path}"'.encode(), self.client.get("/").data)
                 self.assertEqual(self.client.post(path).status_code, 400)
                 self.assertEqual(self.post(self.client, "/notebooks/demos/unknown.ipynb/hide").status_code, 404)
@@ -733,7 +833,7 @@ class PrototypeTests(unittest.TestCase):
             return {"file": (io.BytesIO(json.dumps(doc).encode()), "demo.ipynb")}
 
         home = self.post(self.client, "/notebooks", upload())
-        self.assertIn(b"(4/10)", home.data)
+        self.assertIn(b"(1/10)", home.data)
         self.assertIn(b'/notebooks/automation_demo.ipynb/open', home.data)
         self.assertIn(b'target="_blank"', home.data)
         item, = self.client.get("/api/notebooks").json["notebooks"]
@@ -782,7 +882,7 @@ class PrototypeTests(unittest.TestCase):
         self.assertEqual(self.client.post(delete_path).status_code, 400)
         deleted = self.post(self.client, delete_path)
         self.assertIn(b"Notebook deleted.", deleted.data)
-        self.assertIn(b"(3/10)", deleted.data)
+        self.assertIn(b"(0/10)", deleted.data)
         self.assertNotIn(b"Delete the stored notebook?", deleted.data)
         self.assertEqual(self.client.get(path).status_code, 404)
         self.assertEqual(copy.read_text(), "Local edits")
@@ -809,7 +909,7 @@ class PrototypeTests(unittest.TestCase):
             self.assertEqual((cell.cell_type, cell.source, cell.outputs, cell.execution_count),
                              ("code", "", [], None))
             self.assertIn(b"(1/10)", self.client.get("/").data)
-        self.assertIn(b"(4/10)", self.client.get("/").data)
+        self.assertIn(b"(1/10)", self.client.get("/").data)
         with patch.dict("app.SECURITY", {"HOSTED": True}):
             home = self.post(self.client, path, {"name": "Hosted.ipynb"})
             self.assertIn(b"Hosted.ipynb", home.data)
@@ -896,7 +996,7 @@ class PrototypeTests(unittest.TestCase):
         first = save(full, name="automation_demo.ipynb")
         self.assertEqual(first.status_code, 201)
         path = f"/api/notebooks/{first.json['id']}"
-        with patch("notebook_storage.MAX_STORAGE", first.json["size_bytes"]):
+        with patch('cliosight_app.notebooks.notebook_storage.MAX_STORAGE', first.json["size_bytes"]):
             self.assertEqual(save(data).status_code, 409)
             self.assertEqual(save(data, path, "PUT").status_code, 200)
         for _ in range(9):
@@ -1342,6 +1442,79 @@ class PrototypeTests(unittest.TestCase):
             for link in navigation.split("<a ")[1:]:
                 self.assertIn('<svg viewBox="0 0 24 24" aria-hidden="true">', link)
 
+    def test_genai_workspace_access_requires_configured_owner(self):
+        from unittest.mock import patch
+
+        self.assertEqual(self.client.get("/api/genai-access").status_code, 401)
+        self.account(self.client, "alice")
+        with self.client.session_transaction() as state:
+            owner_id = state["user_id"]
+        other = app.test_client()
+        self.account(other, "bob")
+        with patch.dict(app.config, {"GENAI_UI_OWNER_ID": None}):
+            self.assertEqual(self.client.get("/api/genai-access").status_code, 503)
+        with patch.dict(app.config, {"GENAI_UI_OWNER_ID": owner_id}):
+            self.assertEqual(self.client.get("/api/genai-access").get_json(), {"allowed": True})
+            self.assertEqual(other.get("/api/genai-access").status_code, 403)
+            self.assertIn(b'class="button secondary header-genai-link" href="http://127.0.0.1:8765/"',
+                          self.client.get("/").data)
+            self.assertNotIn(b'href="http://127.0.0.1:8765/"', other.get("/").data)
+            self.post(self.client, "/logout")
+            self.assertEqual(self.client.get("/api/genai-access").status_code, 401)
+
+    def test_localhost_browser_sign_in_uses_genai_loopback_session(self):
+        headers = {"Accept": "text/html"}
+        with patch.dict(app_module.SECURITY, {"HOSTED": False}), \
+                patch.dict(app.config, {"SESSION_COOKIE_SECURE": False, "GENAI_UI_OWNER_ID": 1}):
+            response = self.client.get("/login?next=%2Freports%3Fid%3D1%26x%3D2", base_url="http://localhost:5000",
+                                       headers=headers)
+            self.assertEqual(response.status_code, 302)
+            location = urlsplit(response.headers["Location"])
+            self.assertEqual((location.scheme, location.netloc, location.path),
+                             ("http", "127.0.0.1:5000", "/login"))
+            self.assertEqual(parse_qs(location.query), {"next": ["/reports?id=1&x=2"]})
+            self.assertNotIn("Set-Cookie", response.headers)
+            home = self.client.get("/", base_url="http://localhost:5000", headers=headers)
+            self.assertEqual(home.headers["Location"], "http://127.0.0.1:5000/")
+
+            base = "http://127.0.0.1:5000"
+            csrf = self.client.get("/api/session", base_url=base).get_json()["csrf_token"]
+            registration = self.client.post("/register", base_url=base, data={
+                "username": "alice", "password": "password123", "csrf_token": csrf,
+            })
+            self.assertEqual(registration.status_code, 302)
+            csrf = self.client.get("/api/session", base_url=base).get_json()["csrf_token"]
+            login = self.client.post("/login", base_url=base, data={
+                "username": "alice", "password": "password123", "csrf_token": csrf,
+            })
+            self.assertEqual(login.status_code, 302)
+            self.assertEqual(self.client.get("/api/genai-access", base_url=base).get_json(), {"allowed": True})
+            self.assertIn(b'href="http://127.0.0.1:8765/"', self.client.get("/", base_url=base).data)
+
+    def test_localhost_canonical_redirect_does_not_change_api_or_hosted_requests(self):
+        with patch.dict(app_module.SECURITY, {"HOSTED": False}), \
+                patch.dict(app.config, {"SESSION_COOKIE_SECURE": False}):
+            self.assertEqual(self.client.get("/api/session", base_url="http://localhost:5000",
+                                             headers={"Accept": "text/html"}).status_code, 200)
+            self.assertEqual(self.client.get("/login", base_url="http://localhost:5000",
+                                             headers={"Accept": "*/*"}).status_code, 200)
+            self.assertEqual(self.client.get("/login", base_url="http://127.0.0.1:5000",
+                                             headers={"Accept": "text/html"}).status_code, 200)
+            self.assertEqual(self.client.get("/login", base_url="http://localhost:5001",
+                                             headers={"Accept": "text/html"}).status_code, 200)
+            self.assertEqual(self.client.post("/login", base_url="http://localhost:5000").status_code, 400)
+            self.assertEqual(self.client.get("/login", base_url="https://localhost:5000",
+                                             headers={"Accept": "text/html"}).status_code, 200)
+            self.assertEqual(self.client.get("/login", base_url="http://localhost:5000",
+                                             headers={"Accept": "text/html"},
+                                             environ_overrides={"REMOTE_ADDR": "203.0.113.1"}).status_code, 200)
+        with patch.dict(app_module.SECURITY, {"HOSTED": True}):
+            self.assertEqual(self.client.get("/login", base_url="http://localhost:5000",
+                                             headers={"Accept": "text/html"}).status_code, 200)
+        with patch.dict(app.config, {"SESSION_COOKIE_SECURE": True}):
+            self.assertEqual(self.client.get("/login", base_url="http://localhost:5000",
+                                             headers={"Accept": "text/html"}).status_code, 200)
+
     def test_theme_toggle_is_available_on_signed_in_and_sign_in_pages(self):
         sign_in = self.client.get("/login").get_data(as_text=True)
         self.account(self.client, "alice")
@@ -1505,7 +1678,7 @@ class PrototypeTests(unittest.TestCase):
                 account_backup.verify_account_backup(downloaded)["scope"],
                 "registered_account_database_data",
             )
-            demo = Path(__file__).parent.parent / "automation_demo.ipynb"
+            demo = Path(__file__).parent.parent / "notebooks" / "automation_demo.ipynb"
             notebook_id = client.upload_notebook(demo)["id"]
             self.assertEqual(client.list_notebooks()[0]["id"], notebook_id)
             verification = client.verify_notebook(notebook_id)
@@ -1657,6 +1830,11 @@ class PrototypeTests(unittest.TestCase):
         config_id = saved.get_json()["id"]
         automation_page = self.client.get("/automation").data
         self.assertIn(b"Automation configs", automation_page)
+        self.assertIn(b"How automation fits together", automation_page)
+        self.assertIn(b"planned, not configurable yet", automation_page)
+        self.assertIn(b'<option value="genai_pipeline">GenAI pipeline</option>', automation_page)
+        self.assertIn(b'id="draft-source"', automation_page)
+        self.assertIn(b"Human-required cases pause for your approval", automation_page)
         self.assertIn(b"Discard changes", automation_page)
         self.assertIn(b"What goes into a job definition?", automation_page)
         self.assertIn(b"prepare_ml_splits", automation_page)

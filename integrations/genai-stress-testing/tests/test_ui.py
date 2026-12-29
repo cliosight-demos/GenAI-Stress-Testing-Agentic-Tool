@@ -3,14 +3,18 @@ import json
 import io
 import os
 import tempfile
+import threading
 import time
 import unittest
 import urllib.error
 import urllib.request
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from http.cookiejar import Cookie, CookieJar
 from pathlib import Path
 from unittest.mock import Mock, patch
 
 from cliosight import adversary, harness, models, web
+from cliosight.client import GenAIStressClient
 from cliosight.llm import DEFAULTS, role_config
 
 
@@ -209,18 +213,23 @@ class UiApi(unittest.TestCase):
         web.APP = web.App()
         web.APP.config_path = os.path.join(self.tmp.name, "ui_config.json")
         web.APP.rule_config_path = os.path.join(self.tmp.name, "ui_rule_config.json")
+        web.APP.review_config_path = os.path.join(self.tmp.name, "ui_review_policies.json")
         web.APP.items = os.path.join(self.tmp.name, "items.json")
         web.APP.results = os.path.join(self.tmp.name, "results.json")
         web.APP.report = os.path.join(self.tmp.name, "report.md")
         web.APP.reference_dir = os.path.join(self.tmp.name, "reference")
+        web.APP.baseline_dir = os.path.join(self.tmp.name, "baseline")
         web.APP.rules = os.path.join(self.tmp.name, "rules")
         os.makedirs(web.APP.rules)
+        self.auth = patch.object(web, "authorize", return_value=200)
+        self.authorize_mock = self.auth.start()
         self.httpd = web.serve("127.0.0.1", 0, block=False, load_config=False)
         self.base = "http://127.0.0.1:%s" % self.httpd.server_address[1]
 
     def tearDown(self):
         self.httpd.shutdown()
         self.httpd.server_close()
+        self.auth.stop()
         self.tmp.cleanup()
         web.APP = web.App()
         for key, value in self.env.items():
@@ -234,8 +243,207 @@ class UiApi(unittest.TestCase):
         request = urllib.request.Request(self.base + path, data=data, method=method)
         if data is not None:
             request.add_header("Content-Type", "application/json")
+            request.add_header("Origin", self.base)
         with urllib.request.urlopen(request) as response:
             return response.status, json.loads(response.read().decode())
+
+    def test_header_links_back_to_cliosight_home(self):
+        with urllib.request.urlopen(self.base + "/") as response:
+            page = response.read().decode()
+        self.assertIn('class="brand" href="http://127.0.0.1:5000/#"', page)
+        self.assertIn('class="button-link secondary" href="http://127.0.0.1:5000/#">'
+                      'Cliosight home</a>', page)
+        self.assertIn('href="/baseline">Create baseline</a>', page)
+        with urllib.request.urlopen(self.base + "/baseline") as response:
+            baseline_page = response.read().decode()
+        self.assertIn('href="http://127.0.0.1:5000/#">Cliosight home</a>', baseline_page)
+
+    def test_baseline_requires_owner_and_explicit_cloud_consent(self):
+        self.authorize_mock.return_value = 403
+        with self.assertRaises(urllib.error.HTTPError) as error:
+            self._json("GET", "/api/baseline")
+        self.assertEqual(error.exception.code, 403)
+        self.authorize_mock.return_value = 200
+        with urllib.request.urlopen(self.base + "/baseline") as response:
+            self.assertIn("Baseline creation", response.read().decode())
+        self.assertEqual(self._json("GET", "/api/baseline")[1]["suites"], [])
+        self.assertEqual(self._json("GET", "/api/baseline")[1]["answer_reviewers"],
+                         ["gemini-4-hydrogen"])
+        self.assertTrue(self._json("GET", "/api/baseline")[1]["delete_reported_run_supported"])
+        with patch.object(web.baseline, "prepare") as prepare:
+            with self.assertRaises(urllib.error.HTTPError) as error:
+                self._json("POST", "/api/job", {"action": "baseline-generate"})
+            self.assertEqual(error.exception.code, 400)
+            prepare.assert_not_called()
+            status, _ = self._json("POST", "/api/job", {
+                "action": "baseline-generate", "confirm_copilot": True,
+            })
+            self.assertEqual(status, 202)
+            self.assertIsNone(self._wait_job()["error"])
+            prepare.assert_called_once_with(web.APP.baseline_dir, stop_requested=web.APP.job.stop_event.is_set)
+
+    def test_baseline_stop_waits_for_current_request_and_rejects_stale_jobs(self):
+        started = threading.Event()
+        release = threading.Event()
+        def prepare(directory, *, stop_requested):
+            started.set()
+            if not release.wait(5):
+                raise RuntimeError("Test request did not finish")
+            web.baseline._check_stop(stop_requested)
+        with patch.object(web.baseline, "prepare", side_effect=prepare):
+            _, job = self._json("POST", "/api/job", {"action": "baseline-generate", "confirm_copilot": True})
+            self.assertTrue(started.wait(5))
+            payload = {"expected_instance": job["instance"], "expected_revision": job["revision"]}
+            self.authorize_mock.return_value = 403
+            with self.assertRaises(urllib.error.HTTPError) as error:
+                self._json("POST", "/api/job/stop", payload)
+            self.assertEqual(error.exception.code, 403)
+            self.authorize_mock.return_value = 200
+            with self.assertRaises(urllib.error.HTTPError) as error:
+                self._json("POST", "/api/job/stop", {**payload, "expected_revision": job["revision"] - 1})
+            self.assertEqual(error.exception.code, 409)
+            _, stopping = self._json("POST", "/api/job/stop", payload)
+            self.assertTrue(stopping["running"])
+            self.assertTrue(stopping["stop_requested"])
+            release.set()
+            finished = self._wait_job()
+            self.assertFalse(finished["running"])
+            self.assertTrue(finished["stopped"])
+            self.assertIsNone(finished["error"])
+            with self.assertRaises(urllib.error.HTTPError):
+                self._json("POST", "/api/job/stop", payload)
+
+    def test_job_progress_is_exposed_and_reset_for_each_job(self):
+        self.assertTrue(web.APP.job.begin("baseline-run"))
+        web.APP.job.set_progress(12, 60)
+        _, job = self._json("GET", "/api/job")
+        self.assertEqual(job["progress"], {"completed": 12, "total": 60})
+        web.APP.job.finish(stopped=True)
+        self.assertEqual(self._json("GET", "/api/job")[1]["progress"], {"completed": 12, "total": 60})
+        self.assertTrue(web.APP.job.begin("baseline-generate"))
+        self.assertIsNone(self._json("GET", "/api/job")[1]["progress"])
+        web.APP.job.finish()
+
+    def test_baseline_delete_run_requires_owner_and_protects_active_jobs(self):
+        run_id = "a" * 32
+        suite_id = "b" * 32
+        path = Path(web.APP.baseline_dir, "runs", run_id + ".json")
+        state = {"id": run_id, "suite_id": suite_id, "tag": web.baseline.TAG,
+                 "status": "in_progress", "records": []}
+        web.baseline._write(path, state)
+        payload = {"suite_id": suite_id, "run_id": run_id}
+
+        self.authorize_mock.return_value = 403
+        with self.assertRaises(urllib.error.HTTPError) as error:
+            self._json("POST", "/api/baseline/delete-run", payload)
+        self.assertEqual(error.exception.code, 403)
+        self.authorize_mock.return_value = 200
+        web.APP.job.running = True
+        web.APP.job.action = "baseline-run"
+        with self.assertRaises(urllib.error.HTTPError) as error:
+            self._json("POST", "/api/baseline/delete-run", payload)
+        self.assertEqual(error.exception.code, 409)
+        self.assertTrue(path.exists())
+        state["status"] = "completed"
+        state["reported_task"] = "task-1"
+        web.baseline._write(path, state)
+        with self.assertRaises(urllib.error.HTTPError) as error:
+            self._json("POST", "/api/baseline/delete-run", {**payload, "suite_id": "c" * 32})
+        self.assertEqual(error.exception.code, 400)
+        self.assertEqual(self._json("POST", "/api/baseline/delete-run", payload)[0], 200)
+        self.assertFalse(path.exists())
+        web.baseline._write(path, state)
+        web.APP.job.action = "baseline-report"
+        with self.assertRaises(urllib.error.HTTPError) as error:
+            self._json("POST", "/api/baseline/delete-run", payload)
+        self.assertEqual(error.exception.code, 409)
+        web.APP.job.running = False
+        with self.assertRaises(urllib.error.HTTPError) as error:
+            self._json("POST", "/api/baseline/delete-run", {**payload, "suite_id": "c" * 32})
+        self.assertEqual(error.exception.code, 400)
+        web.baseline._write(path, state)
+        self.assertEqual(self._json("POST", "/api/baseline/delete-run", payload)[0], 200)
+        self.assertFalse(path.exists())
+        del state["reported_task"]
+        web.baseline._write(path, state)
+        self.assertEqual(self._json("POST", "/api/baseline/delete-run", payload)[0], 200)
+        self.assertFalse(path.exists())
+
+    def test_authentication_and_origin_are_required(self):
+        self.authorize_mock.return_value = 401
+        for path in ("/api/meta", "/api/items", "/api/runs"):
+            with self.subTest(path=path), self.assertRaises(urllib.error.HTTPError) as error:
+                self._json("GET", path)
+            self.assertEqual(error.exception.code, 401)
+        self.authorize_mock.return_value = 403
+        with self.assertRaises(urllib.error.HTTPError) as error:
+            self._json("GET", "/api/job")
+        self.assertEqual(error.exception.code, 403)
+        self.authorize_mock.return_value = 503
+        with self.assertRaises(urllib.error.HTTPError) as error:
+            self._json("GET", "/api/job")
+        self.assertEqual(error.exception.code, 503)
+        self.authorize_mock.return_value = 200
+        request = urllib.request.Request(
+            self.base + "/api/job", data=b'{}', headers={
+                "Content-Type": "application/json", "Origin": "http://attacker.example",
+            }, method="POST",
+        )
+        with self.assertRaises(urllib.error.HTTPError) as error:
+            urllib.request.urlopen(request)
+        self.assertEqual(error.exception.code, 403)
+        self.assertEqual(self._json("GET", "/api/job")[0], 200)
+
+    def test_rejects_non_loopback_host_header_and_binding(self):
+        request = urllib.request.Request(self.base + "/", headers={"Host": "attacker.example"})
+        with self.assertRaises(urllib.error.HTTPError) as error:
+            urllib.request.urlopen(request)
+        self.assertEqual(error.exception.code, 403)
+        with self.assertRaises(ValueError):
+            web.serve("0.0.0.0", 0, block=False, load_config=False)
+
+    def test_owner_session_is_verified_on_every_request(self):
+        class AccessHandler(BaseHTTPRequestHandler):
+            def do_GET(self):
+                cookie = self.headers.get("Cookie")
+                status = 200 if cookie == "session=owner" else 403
+                self.send_response(status)
+                self.send_header("Content-Type", "application/json")
+                self.end_headers()
+                self.wfile.write(b'{"allowed":true}' if status == 200 else b'{"error":"forbidden"}')
+
+            def log_message(self, fmt, *args):
+                pass
+
+        server = ThreadingHTTPServer(("127.0.0.1", 0), AccessHandler)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        self.auth.stop()
+        url = "http://127.0.0.1:%s" % server.server_address[1]
+        with patch.object(web, "CLIOSIGHT_URL", url):
+            for cookie, status in (("", 401), ("session=other", 403), ("session=owner", 200)):
+                request = urllib.request.Request(self.base + "/api/job", headers={"Cookie": cookie})
+                if status == 200:
+                    with urllib.request.urlopen(request) as response:
+                        self.assertEqual(response.status, status)
+                else:
+                    with self.assertRaises(urllib.error.HTTPError) as error:
+                        urllib.request.urlopen(request)
+                    self.assertEqual(error.exception.code, status)
+            jar = CookieJar()
+            jar.set_cookie(Cookie(
+                version=0, name="session", value="owner", port=None, port_specified=False,
+                domain="127.0.0.1", domain_specified=False, domain_initial_dot=False,
+                path="/", path_specified=True, secure=False, expires=None, discard=True,
+                comment=None, comment_url=None, rest={},
+            ))
+            client = GenAIStressClient(self.base, cookie_jar=jar)
+            self.assertIsInstance(client.metadata(), dict)
+            jar.clear()
+            with self.assertRaises(urllib.error.HTTPError) as error:
+                client.metadata()
+            self.assertEqual(error.exception.code, 401)
 
     def _wait_job(self):
         deadline = time.monotonic() + 10
@@ -244,6 +452,56 @@ class UiApi(unittest.TestCase):
         job = web.APP.job.snapshot()
         self.assertFalse(job["running"])
         return job
+
+    def test_guarded_jobs_reject_intervening_changes_and_server_restart(self):
+        _, initial = self._json("GET", "/api/job")
+        expected = {"expected_instance": initial["instance"], "expected_revision": initial["revision"]}
+        with patch.object(web, "run_action"):
+            status, accepted = self._json("POST", "/api/job", {"action": "report", **expected})
+            self.assertEqual(status, 202)
+            self.assertEqual(accepted["revision"], initial["revision"] + 1)
+            self.assertTrue(accepted["running"])
+            self._wait_job()
+            with self.assertRaises(urllib.error.HTTPError) as stale:
+                self._json("POST", "/api/job", {"action": "report", **expected})
+            self.assertEqual(stale.exception.code, 409)
+
+            changed_instance = {"expected_instance": "other", "expected_revision": accepted["revision"]}
+            with self.assertRaises(urllib.error.HTTPError) as restarted:
+                self._json("POST", "/api/job", {"action": "report", **changed_instance})
+            self.assertEqual(restarted.exception.code, 409)
+            with self.assertRaises(urllib.error.HTTPError) as malformed:
+                self._json("POST", "/api/job", {"action": "report", "expected_revision": True})
+            self.assertEqual(malformed.exception.code, 400)
+
+    def test_guarded_configuration_advances_state(self):
+        _, initial = self._json("GET", "/api/job")
+        expected = {"expected_instance": initial["instance"], "expected_revision": initial["revision"]}
+        status, saved = self._json("POST", "/api/rule-difficulty", {"difficulty": "custom", **expected})
+        self.assertEqual(status, 200)
+        self.assertEqual(saved["state"]["revision"], initial["revision"] + 1)
+        with self.assertRaises(urllib.error.HTTPError) as stale:
+            self._json("POST", "/api/rule-difficulty", {"difficulty": "custom", **expected})
+        self.assertEqual(stale.exception.code, 409)
+
+    def test_review_policies_are_validated_and_saved_by_difficulty(self):
+        _, meta = self._json("GET", "/api/meta")
+        easy = dict(meta["review_policies"], en="ai", hi="human")
+        self._json("POST", "/api/review-policies", {"difficulty": "custom", "review_policies": easy})
+        self.assertEqual(self._json("GET", "/api/meta")[1]["review_policies"], easy)
+        web.APP.rule_difficulty = "hard"
+        hard = {lang: "human" for lang in meta["languages"]}
+        self._json("POST", "/api/review-policies", {"difficulty": "hard", "review_policies": hard})
+        web.APP.rule_difficulty = "custom"
+        self.assertEqual(self._json("GET", "/api/meta")[1]["review_policies"], easy)
+        with open(web.APP.review_config_path, encoding="utf-8") as stream:
+            self.assertEqual(json.load(stream), {"custom": easy, "hard": hard})
+        for policies in ({"en": "human"}, dict(easy, en="invalid")):
+            with self.subTest(policies=policies), self.assertRaises(urllib.error.HTTPError) as error:
+                self._json("POST", "/api/review-policies",
+                           {"difficulty": "custom", "review_policies": policies})
+            self.assertEqual(error.exception.code, 400)
+        self.assertEqual(self._json("GET", "/api/meta")[1]["review_policies"], easy)
 
     def test_page_offers_both_roles(self):
         with urllib.request.urlopen(self.base + "/") as response:
@@ -254,8 +512,20 @@ class UiApi(unittest.TestCase):
         self.assertIn("Dispute audit", html)
         self.assertIn("no target queue", html)
         self.assertIn("Use mock pipeline models", html)
+        self.assertIn('aria-label="Testing workflow"', html)
+        self.assertIn('id="activity-state"', html)
+        self.assertIn("Advanced run settings", html)
         self.assertLess(html.index('id="rule-difficulty"'), html.index("<h2>Adversary</h2>"))
         self.assertLess(html.index("<h2>Target under test</h2>"), html.index("<h2>Generate tests</h2>"))
+
+    def test_baseline_review_page_exposes_filters_and_cost_notice(self):
+        with urllib.request.urlopen(self.base + "/baseline") as response:
+            html = response.read().decode()
+        self.assertIn('aria-label="Baseline workflow"', html)
+        self.assertIn("Scenario split", html)
+        self.assertIn("Prompt language", html)
+        self.assertIn("Discard edits", html)
+        self.assertIn("three calls", html)
 
     def test_difficulty_restricts_configuration_and_jobs(self):
         preset_dir = os.path.join(web.APP.rules, "presets")
@@ -405,7 +675,7 @@ class UiApi(unittest.TestCase):
                 "verifier": {"provider": "mock", "model": "mock"},
             }).encode(),
             method="POST",
-            headers={"Content-Type": "application/json"},
+            headers={"Content-Type": "application/json", "Origin": self.base},
         )
         with self.assertRaises(urllib.error.HTTPError) as caught:
             urllib.request.urlopen(request)
@@ -416,7 +686,7 @@ class UiApi(unittest.TestCase):
             self.base + "/api/job",
             data=json.dumps({"action": "nope"}).encode(),
             method="POST",
-            headers={"Content-Type": "application/json"},
+            headers={"Content-Type": "application/json", "Origin": self.base},
         )
         with self.assertRaises(urllib.error.HTTPError) as caught:
             urllib.request.urlopen(request)
@@ -460,8 +730,20 @@ class UiApi(unittest.TestCase):
         self.assertEqual(review.call_args.args[0].languages, ["en", "hi"])
         self.assertTrue(review.call_args.args[0].approve)
         with patch.object(web.cli, "cmd_run") as run:
-            web.run_action("run", {"languages": ["en", "hi"]})
+            web.run_action("run", {"languages": ["en", "hi"], "review_policy": "human"})
         self.assertEqual(run.call_args.args[0].languages, ["en", "hi"])
+        self.assertEqual(run.call_args.args[0].review_policy, "human")
+        with patch.object(web.cli, "cmd_run") as run:
+            web.run_action("run", {"languages": ["en", "hi"],
+                                   "review_policies": {"en": "human", "hi": "ai"}})
+        self.assertEqual(run.call_args.args[0].review_policies, {"en": "human", "hi": "ai"})
+        with self.assertRaisesRegex(ValueError, "review policy"):
+            web.start_job("run", {"languages": ["en"], "review_policy": "unknown"})
+        with self.assertRaisesRegex(ValueError, "Missing review policy"):
+            web.start_job("run", {"languages": ["en", "hi"], "review_policies": {"en": "human"}})
+        with self.assertRaisesRegex(RuntimeError, "requirements changed"):
+            web.start_job("run", {"languages": ["en"], "review_policies": {"en": "human"},
+                                  "require_saved_review_policies": True})
         with self.assertRaises(ValueError):
             web.start_job("ai-review", {"languages": ["en", "en"]})
 

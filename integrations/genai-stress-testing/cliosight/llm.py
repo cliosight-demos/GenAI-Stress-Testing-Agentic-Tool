@@ -326,7 +326,24 @@ def complete(role, prompt, system=None, temperature=0.0, seed=0, json_mode=False
     provider, model = role_config(role)
     if provider not in PROVIDERS:
         raise LLMError("Unsupported provider %r for %s; use ollama, copilot, or mock" % (provider, role))
-    return PROVIDERS[provider](model, system, prompt, temperature, seed, json_mode)
+    expected = os.environ.get("VERIFIER_MODEL_DIGEST") if role == "verifier" else None
+    if expected is not None:
+        _check_role_version(provider, model, expected)
+    response = PROVIDERS[provider](model, system, prompt, temperature, seed, json_mode)
+    if expected is not None:
+        _check_role_version(provider, model, expected)
+    return response
+
+
+def _check_role_version(provider, model, expected):
+    from . import models
+
+    if provider != "ollama" or not re.fullmatch(r"[a-f0-9]{64}", expected):
+        raise LLMError("The pinned verifier model version is invalid")
+    matches = [entry for entry in models.local_model_entries() if entry["name"] == model]
+    if (len(matches) != 1 or not isinstance(matches[0].get("digest"), str)
+            or matches[0]["digest"].removeprefix("sha256:") != expected):
+        raise LLMError("The pinned verifier model version is no longer available")
 
 
 def parse_json(text):

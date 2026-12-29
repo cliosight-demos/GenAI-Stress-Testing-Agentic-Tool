@@ -117,8 +117,28 @@ def review_fingerprint(item, lang):
     return hashlib.sha256(json.dumps(fields, sort_keys=True, ensure_ascii=False).encode("utf-8")).hexdigest()
 
 
-def reviewed_for(item, langs):
-    if item.get("reviewed") is True:
+REVIEW_POLICIES = ("either", "human", "ai")
+
+
+def review_policy_map(langs, policy="either", policies=None):
+    if policy not in REVIEW_POLICIES:
+        raise ValueError("Unknown review policy")
+    if policies is None:
+        return {lang: policy for lang in langs}
+    if (not isinstance(policies, dict)
+            or any(lang not in LANGS or value not in REVIEW_POLICIES
+                   for lang, value in policies.items())):
+        raise ValueError("Invalid language review policies")
+    missing = set(langs) - set(policies)
+    if missing:
+        raise ValueError("Missing review policy for: " + ", ".join(sorted(missing)))
+    return {lang: policies[lang] for lang in langs}
+
+
+def reviewed_for(item, langs, policy="either"):
+    if policy not in REVIEW_POLICIES:
+        raise ValueError("Unknown review policy")
+    if policy == "either" and item.get("reviewed") is True:
         return True
     approvals = item.get("reviewed_languages")
     ai_approvals = item.get("ai_reviewed_languages")
@@ -130,7 +150,10 @@ def reviewed_for(item, langs):
         ai = isinstance(ai_approvals, dict) and isinstance(ai_approvals.get(lang), dict) and (
             ai_approvals[lang].get("fingerprint") == fingerprint
         )
-        if not human and not ai:
+        if policy == "ai" and ai:
+            reviewer = ai_approvals[lang].get("reviewer")
+            ai = isinstance(reviewer, str) and bool(reviewer.strip())
+        if not (human if policy == "human" else ai if policy == "ai" else human or ai):
             return False
     return True
 

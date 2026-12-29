@@ -16,6 +16,15 @@
   const triggerList = document.getElementById("trigger-list");
   const runList = document.getElementById("run-list");
   const runDetail = document.getElementById("run-detail");
+  const genaiReview = document.getElementById("genai-review");
+  const genaiConfirm = document.getElementById("genai-review-confirm");
+  const genaiApprove = document.getElementById("genai-review-approve");
+  let pendingReview = null;
+  const answerReview = document.getElementById("genai-answer-review");
+  const answerItems = document.getElementById("genai-answer-review-items");
+  const answerConfirm = document.getElementById("genai-answer-review-confirm");
+  const answerSubmit = document.getElementById("genai-answer-review-submit");
+  let pendingAnswers = null;
   const eventList = document.getElementById("event-list");
   const archiveList = document.getElementById("event-archive-list");
   const archiveStatus = document.getElementById("event-archive-status");
@@ -74,7 +83,7 @@
     const inputs = {};
     if (workflow) {
       [...inputNames(workflow.config)].sort().forEach((name) => {
-        inputs[name] = name in exampleInputs ? exampleInputs[name] : "";
+        inputs[name] = name in exampleInputs ? exampleInputs[name] : name === "allow_copilot" ? false : "";
       });
     }
     return inputs;
@@ -217,7 +226,13 @@
       addCell(row, run.workflow_name);
       addCell(row, run.started_by);
       const enabled = workflows.some((item) => item.id === run.workflow_config_id && item.enabled);
-      addCell(row, !enabled && run.status === "queued" ? "queued (workflow disabled)" : run.status);
+      const stateCell = document.createElement("td");
+      const state = document.createElement("span");
+      state.className = "run-state";
+      state.dataset.status = run.status;
+      state.textContent = !enabled && run.status === "queued" ? "queued (workflow disabled)" : run.status;
+      stateCell.appendChild(state);
+      row.appendChild(stateCell);
       addCell(row, when(run.queued_at));
       addCell(row, when(run.finished_at));
       const actions = [["Details", "data-run-detail", run.id, "secondary"]];
@@ -268,7 +283,10 @@
         addCell(row, when(archive.archived_at));
         addCell(row, when(archive.expires_at));
         addCell(row, String(archive.count));
-        addActions(row, [["View", "data-view-archive", archive.id, "secondary"]]);
+        addActions(row, [
+          ["View", "data-view-archive", archive.id, "secondary"],
+          ["Delete", "data-delete-archive", archive.id, "secondary"],
+        ]);
         const link = document.createElement("a");
         link.href = `/api/automation/event-archives/${archive.id}/download`;
         link.textContent = "Download JSON";
@@ -282,8 +300,10 @@
   }
 
   async function loadArchivedEvents(append = false) {
+    const archiveId = selectedArchive;
     const before = append ? `&before=${nextEvent}` : "";
-    const result = await request(`/api/automation/event-archives/${selectedArchive}?limit=25${before}`);
+    const result = await request(`/api/automation/event-archives/${archiveId}?limit=25${before}`);
+    if (selectedArchive !== archiveId) return;
     archivedEvents = append ? archivedEvents.concat(result.events) : result.events;
     archiveDetail.textContent = JSON.stringify({ archive: result.archive, events: archivedEvents }, null, 2);
     archiveDetail.hidden = false;
@@ -317,8 +337,38 @@
   });
 
   archiveList.addEventListener("click", async (event) => {
-    const button = event.target.closest("button[data-view-archive]");
+    const button = event.target.closest("button[data-view-archive], button[data-delete-archive]");
     if (!button) return;
+    if (button.dataset.deleteArchive) {
+      if (!window.confirm("Permanently delete this event archive? Event deduplication and agent records in it "
+          + "will be lost; repeated events may start workflows again. Linked workflow runs "
+          + "will no longer refer to these events. "
+          + "Downloads and backups are not deleted.")) return;
+      const archiveId = button.dataset.deleteArchive;
+      button.disabled = true;
+      try {
+        await request(`/api/automation/event-archives/${archiveId}`, { method: "DELETE" });
+      } catch (error) {
+        button.disabled = false;
+        setStatus(archiveStatus, error.message, true);
+        return;
+      }
+      if (selectedArchive === archiveId) {
+        selectedArchive = null;
+        archivedEvents = [];
+        nextEvent = null;
+        archiveDetail.textContent = "";
+        archiveDetail.hidden = true;
+        moreEvents.hidden = true;
+      }
+      setStatus(archiveStatus, "Event archive deleted.");
+      try {
+        await loadArchives();
+      } catch (error) {
+        setStatus(archiveStatus, `Archive deleted, but refresh failed: ${error.message}`, true);
+      }
+      return;
+    }
     selectedArchive = button.dataset.viewArchive;
     try {
       await loadArchivedEvents();
@@ -452,6 +502,45 @@
         const run = await request(`/api/automation/runs/${button.dataset.runDetail}`);
         runDetail.textContent = JSON.stringify(run, null, 2);
         runDetail.hidden = false;
+        const step = (run.steps || []).find(item => item.output?.genai?.status === "pending_review"
+          && !item.output.genai.approved_fingerprint);
+        genaiReview.hidden = !step || run.status !== "paused";
+        pendingReview = genaiReview.hidden ? null : {
+          id: run.id, step: step.code, fingerprint: step.output.genai.fingerprint,
+        };
+        genaiConfirm.checked = false;
+        genaiApprove.disabled = true;
+        if (pendingReview) {
+          const review = step.output.genai;
+          document.getElementById("genai-review-help").textContent =
+            `${review.difficulty}: human approval required for ${review.languages.join(", ")}.`;
+          document.getElementById("genai-review-cases").textContent = JSON.stringify(review.items, null, 2);
+        }
+        const answerStep = (run.steps || []).find(item => item.output?.genai?.status === "pending_answer_review"
+          && !item.output.genai.answer_review);
+        answerReview.hidden = !answerStep || run.status !== "paused";
+        pendingAnswers = answerReview.hidden ? null : {
+          id: run.id, step: answerStep.code, fingerprint: answerStep.output.genai.fingerprint,
+          answers: answerStep.output.genai.answers,
+        };
+        answerItems.replaceChildren();
+        answerConfirm.checked = false;
+        answerSubmit.disabled = true;
+        if (pendingAnswers) for (const answer of pendingAnswers.answers) {
+          const block = document.createElement("section");
+          const details = document.createElement("pre");
+          details.className = "run-detail";
+          details.textContent = JSON.stringify(answer, null, 2);
+          const label = document.createElement("label");
+          label.textContent = `Decision for ${answer.rule_id} · ${answer.lang} `;
+          const select = document.createElement("select");
+          select.dataset.answerIndex = answer.index;
+          for (const [text, value] of [["Select a decision", ""], ["Pass", "pass"], ["Fail", "fail"]]) {
+            const option = document.createElement("option");
+            option.textContent = text; option.value = value; select.appendChild(option);
+          }
+          label.appendChild(select); block.append(details, label); answerItems.appendChild(block);
+        }
         return;
       }
       const id = button.dataset.cancelRun || button.dataset.retryRun || button.dataset.pauseRun
@@ -464,6 +553,55 @@
       setStatus(runStatus, `Run #${id}: ${action} requested.`);
       await refreshActivity();
     } catch (error) {
+      setStatus(runStatus, error.message, true);
+    }
+  });
+
+  genaiConfirm.addEventListener("change", () => {
+    genaiApprove.disabled = !genaiConfirm.checked || !pendingReview;
+  });
+  genaiApprove.addEventListener("click", async () => {
+    if (!pendingReview || !genaiConfirm.checked) return;
+    genaiApprove.disabled = true;
+    try {
+      await request(`/api/automation/runs/${pendingReview.id}/genai-approve`, {
+        method: "POST",
+        body: JSON.stringify({ step: pendingReview.step, fingerprint: pendingReview.fingerprint, confirmed: true }),
+      });
+
+      genaiReview.hidden = true;
+      setStatus(runStatus, `Run #${pendingReview.id}: cases approved. Select Resume when ready.`);
+      pendingReview = null;
+      await refreshActivity();
+    } catch (error) {
+      genaiApprove.disabled = false;
+      setStatus(runStatus, error.message, true);
+    }
+  });
+
+  function updateAnswerSubmit() {
+    answerSubmit.disabled = !pendingAnswers || !answerConfirm.checked
+      || [...answerItems.querySelectorAll("select")].some(select => !select.value);
+  }
+  answerConfirm.addEventListener("change", updateAnswerSubmit);
+  answerItems.addEventListener("change", updateAnswerSubmit);
+  answerSubmit.addEventListener("click", async () => {
+    if (answerSubmit.disabled || !pendingAnswers) return;
+    answerSubmit.disabled = true;
+    const decisions = {};
+    for (const select of answerItems.querySelectorAll("select"))
+      decisions[select.dataset.answerIndex] = select.value === "pass";
+    try {
+      await request(`/api/automation/runs/${pendingAnswers.id}/genai-review-answers`, {
+        method: "POST",
+        body: JSON.stringify({step: pendingAnswers.step, fingerprint: pendingAnswers.fingerprint, decisions, confirmed: true}),
+      });
+      answerReview.hidden = true;
+      setStatus(runStatus, `Run #${pendingAnswers.id}: answer reviews saved. Select Resume when ready.`);
+      pendingAnswers = null;
+      await refreshActivity();
+    } catch (error) {
+      updateAnswerSubmit();
       setStatus(runStatus, error.message, true);
     }
   });

@@ -22,11 +22,13 @@ ITEM AS JSON:
 """
 
 
-def review(item, languages, *, local_model=None):
+def review(item, languages, *, local_model=None, copilot_model=MODEL):
     if not isinstance(item, dict) or not languages or len(set(languages)) != len(languages) or any(lang not in LANGS for lang in languages):
         raise ValueError("Select distinct supported languages for AI review")
     if local_model is not None and (not isinstance(local_model, str) or not local_model.strip()):
         raise ValueError("Local review requires a model name")
+    if not isinstance(copilot_model, str) or not copilot_model.strip():
+        raise ValueError("Copilot review requires a model name")
     for group in ("questions", "tasks"):
         missing = adversary.missing_prompts(item, group, languages)
         if missing:
@@ -42,7 +44,7 @@ def review(item, languages, *, local_model=None):
     payload["languages"] = {lang: LANGS[lang] for lang in languages}
     for group in ("questions", "tasks"):
         payload[group] = {lang: item[group][lang] for lang in languages}
-    provider, model = ("ollama", local_model) if local_model is not None else ("copilot", MODEL)
+    provider, model = ("ollama", local_model) if local_model is not None else ("copilot", copilot_model)
     raw = llm.PROVIDERS[provider](
         model, None, PROMPT.format(item=json.dumps(payload, ensure_ascii=False)), 0.0, 0, True
     )
@@ -58,7 +60,7 @@ def review(item, languages, *, local_model=None):
     if result["approved"] == bool(issues):
         raise ValueError("AI review approval conflicts with its issues")
     if not result["approved"]:
-        raise ValueError("AI review rejected the item: " + "; ".join(issues))
+        raise ValueError("AI review rejected the item (%s:%s): %s" % (provider, model, "; ".join(issues)))
     reviewed_at = datetime.now(timezone.utc).isoformat()
     return {
         lang: {

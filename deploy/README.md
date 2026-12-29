@@ -2,9 +2,8 @@
 
 ## Before the first push
 
-Use a **private, empty** GitHub repository. Run these commands from the project
-root in every new checkout before staging notebooks. Git does not clone filter
-configuration. The original Mac checkout is already configured.
+Use a **private, empty** GitHub repository. Run from the project root in every
+new checkout before staging notebooks; Git does not clone filter configuration.
 
 ```sh
 git config --local filter.cliosight-notebook.clean 'python3 -I -X utf8 deploy/clean_notebook.py'
@@ -13,16 +12,14 @@ git config --local filter.cliosight-notebook.required true
 git status --short -uall
 ```
 
-Only the three named demo notebooks are included by default. The clean filter
-removes outputs, execution counts and cell metadata on `git add`; it does not
-redact source code, Markdown or credentials typed into cells. Review the actual
-index before publishing. Local outputs are not backed up in Git; keep private
-copies before switching branches or replacing notebooks.
+The clean filter removes notebook outputs, execution counts and cell metadata,
+not source, Markdown or credentials. Review the index; keep private copies of
+local outputs before switching branches or replacing notebooks.
 
 ```sh
 git add .gitignore .gitattributes README.md *.py automation*_schema.json requirements*.txt sample-sales.csv
 git add deploy docs examples static templates tests
-git add automation_demo.ipynb cliosight_methods_demo.ipynb finance_collections_demo.ipynb
+git add notebooks/automation_demo.ipynb notebooks/cliosight_methods_demo.ipynb notebooks/finance_collections_demo.ipynb
 git diff --cached --name-only
 git diff --cached -- '*.ipynb'
 git diff --cached --check
@@ -119,6 +116,10 @@ aside before reinstalling. Never move the live data into the checkout.
   review separately and match `CLIOSIGHT_USER` to the worker login.
 - AI features require separately provisioned local Ollama and the approved
   model. Nothing here downloads models or connects to cloud AI.
+- The optional [GenAI pipeline](../CLIOSIGHT_GUIDE.md#manual-genai-pipeline) additionally
+  needs its Python 3.11+ dependencies, Docker image and authenticated Copilot
+  CLI. Set `CLIOSIGHT_GENAI_PYTHON` for a separate environment. This installer
+  does not provision them or schedule GenAI runs.
 - Public HTTPS, reverse proxy, backups and live Linux verification are pending.
 - The lock targets Python dependencies, not OS packages. To refresh it after
   manifest changes use `uv` 0.13.15 and the command in the lock header. Review

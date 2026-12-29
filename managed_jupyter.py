@@ -20,7 +20,7 @@ from jupyter_server.services.kernels.connection.channels import (
 from jupyter_server.services.kernels.kernelmanager import MappingKernelManager
 from tornado.web import HTTPError
 
-import notebook_storage
+from cliosight_app.notebooks import notebook_storage
 
 
 class CheckedKernelConnection(ZMQChannelsWebsocketConnection):

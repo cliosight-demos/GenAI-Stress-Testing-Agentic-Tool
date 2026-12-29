@@ -5,7 +5,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from cliosight import adversary, agent, agent_loop, ai_review, cli
+from cliosight import adversary, agent, agent_loop, ai_review, cli, harness
 
 
 def item():
@@ -37,6 +37,59 @@ class AiReviewTests(unittest.TestCase):
         self.assertTrue(adversary.reviewed_for(data, ["hi"]))
         data["tests"][0]["expected"] = 101
         self.assertFalse(adversary.reviewed_for(data, ["hi"]))
+
+    def test_explicit_review_policy_requires_matching_scoped_provenance(self):
+        data = item()
+        data["reviewed"] = True
+        data["reviewed_languages"] = {"en": adversary.review_fingerprint(data, "en")}
+        with patch.dict(ai_review.llm.PROVIDERS, {"copilot": lambda *args: '{"approved":true,"issues":[]}'}):
+            data["ai_reviewed_languages"] = ai_review.review(data, ["hi"])
+
+        self.assertTrue(adversary.reviewed_for(data, ["en", "hi"]))
+        self.assertFalse(adversary.reviewed_for(data, ["en", "hi"], "human"))
+        self.assertFalse(adversary.reviewed_for(data, ["en", "hi"], "ai"))
+        self.assertTrue(adversary.reviewed_for(data, ["en"], "human"))
+        self.assertTrue(adversary.reviewed_for(data, ["hi"], "ai"))
+        data["questions"]["en"] = "Changed"
+        self.assertFalse(adversary.reviewed_for(data, ["en"], "human"))
+        data["ai_reviewed_languages"]["hi"].pop("reviewer")
+        self.assertFalse(adversary.reviewed_for(data, ["hi"], "ai"))
+
+    def test_run_enforces_policy_before_calling_models(self):
+        data = item()
+        data["reviewed"] = True
+        with patch.object(harness, "complete") as complete:
+            for policy in ("human", "ai"):
+                with self.subTest(policy=policy), self.assertRaisesRegex(RuntimeError, "reviewed"):
+                    harness.run([data], langs=["en"], review_policy=policy)
+            with self.assertRaisesRegex(ValueError, "Unknown review policy"):
+                harness.run([data], langs=["en"], review_policy="unknown")
+            complete.assert_not_called()
+        data["reviewed_languages"] = {"en": adversary.review_fingerprint(data, "en")}
+        with patch.object(harness, "complete", return_value="100"), \
+                patch.object(harness.verify_answer, "verify", return_value={"pass": True}):
+            records = harness.run([data], kinds=("answer",), langs=["en"], review_policy="human")
+        self.assertEqual(len(records), 1)
+
+    def test_run_enforces_each_language_policy_before_any_model_call(self):
+        data = item()
+        data["reviewed_languages"] = {"en": adversary.review_fingerprint(data, "en")}
+        with patch.dict(ai_review.llm.PROVIDERS, {"copilot": lambda *args: '{"approved":true,"issues":[]}'}):
+            data["ai_reviewed_languages"] = ai_review.review(data, ["hi"])
+        policies = {"en": "human", "hi": "ai"}
+        with patch.object(harness, "complete", return_value="100") as complete, \
+                patch.object(harness.verify_answer, "verify", return_value={"pass": True}):
+            records = harness.run([data], kinds=("answer",), langs=["en", "hi"],
+                                  review_policies=policies)
+            self.assertEqual(len(records), 2)
+            complete.reset_mock()
+            with self.assertRaisesRegex(RuntimeError, "human policy for hi"):
+                harness.run([data], kinds=("answer",), langs=["en", "hi"],
+                            review_policies={"en": "human", "hi": "human"})
+            with self.assertRaisesRegex(ValueError, "Missing review policy"):
+                harness.run([data], kinds=("answer",), langs=["en", "hi"],
+                            review_policies={"en": "human"})
+            complete.assert_not_called()
 
     def test_rejected_or_malformed_reviews_never_approve(self):
         for result in ('not json', '{"approved":true,"issues":["wrong"]}',

@@ -1,4 +1,5 @@
 import copy
+import hashlib
 import io
 import json
 import os
@@ -28,6 +29,25 @@ def record(**changes):
 
 
 class MetricsTests(unittest.TestCase):
+    def test_baseline_report_records_review_status_for_legacy_answers(self):
+        response = '{"points": 1, "explanation": "One point."}'
+        fingerprint = hashlib.sha256(json.dumps(
+            response, sort_keys=True, ensure_ascii=True).encode()).hexdigest()
+        answer = record(
+            case_spec={"rule_difficulty": None, "baseline_tag": "baseline-creation"},
+            response=response, verdict={"pass": True, "disputed": True},
+            human_language_review={"approved": True, "response_fingerprint": fingerprint},
+        )
+        document = metrics.build_run_document([answer])
+        self.assertTrue(document["records"][0]["human_reviewed"])
+        self.assertTrue(document["records"][0]["reviewer_flagged_for_human_review"])
+        self.assertNotIn("human_reviewed", answer)
+        answer["human_language_review"]["response_fingerprint"] = "stale"
+        answer["verdict"]["disputed"] = False
+        document = metrics.build_run_document([answer])
+        self.assertFalse(document["records"][0]["human_reviewed"])
+        self.assertFalse(document["records"][0]["reviewer_flagged_for_human_review"])
+
     def test_grouped_metrics_are_stable_and_distinguish_changed_cases(self):
         samples = [
             record(),

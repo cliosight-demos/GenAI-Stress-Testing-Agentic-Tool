@@ -205,6 +205,19 @@ class A2AReportingReceiverTests(unittest.TestCase):
         self.assertEqual(response["error"]["code"], -32602)
         self.assertEqual(stat.S_IMODE(self.database.stat().st_mode), 0o600)
 
+    def test_baseline_artifact_includes_split(self):
+        payload = self.detailed_metrics()
+        record = payload["records"][0]
+        record["case_spec"].update(baseline_tag="baseline-creation", baseline_split="held-out")
+        record["case_fingerprint"] = hashlib.sha256(
+            json.dumps(record["case_spec"], sort_keys=True, ensure_ascii=True).encode()
+        ).hexdigest()
+        payload.update(schema_version=3, run_id=record["run_id"], workload="complete-run")
+        task = self.submit_metrics(payload, "baseline")
+        self.assertTrue(task["artifacts"][0]["parts"][0]["text"].startswith(
+            "# Baseline - Held-out - GenAI stress-test report\n"
+        ))
+
     def test_early_calendar_dates_report_unavailable_history(self):
         task = self.submit_metrics(
             self.daily_metrics("earliest", "0001-01-01"), "earliest"

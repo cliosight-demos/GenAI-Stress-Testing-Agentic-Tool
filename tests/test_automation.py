@@ -1,4 +1,5 @@
 import copy
+import hashlib
 import importlib.util
 import json
 import os
@@ -18,8 +19,12 @@ import requests
 from jsonschema import ValidationError
 
 from automation import ROOT, WorkflowFailed, WorkflowPaused, WorkflowRunner, validate_definition
-from automation_jobs import ArtifactStore, local_summary
-import stress_daily
+from automation_jobs import ArtifactStore, execute_job, local_summary
+from cliosight_app.genai import stress_aggregate
+from cliosight_app.genai import stress_daily
+from cliosight_app.genai import stress_pipeline
+from cliosight_app.genai import stress_test_dataset
+from tests import test_a2a_reporting
 
 
 class FakeClient:
@@ -81,6 +86,69 @@ class AutomationTests(unittest.TestCase):
     def tearDown(self):
         self.temporary.cleanup()
 
+    def test_genai_pipeline_validates_language_policies_and_prevents_automatic_retries(self):
+        workflow = stress_pipeline.workflow()
+        self.assertEqual([step["code"] for step in validate_definition(workflow, {"allow_copilot": False})],
+                         ["easy", "medium", "hard"])
+        for job in workflow["job_definitions"]:
+            params = job["job_definition"]["parameters"]
+            self.assertEqual(params["languages"], ["en", "hi", "hinglish"])
+            self.assertEqual(len(params["targets"]), 1)
+            self.assertTrue(params["dual_copilot_review"])
+        workflow["job_definitions"][0]["job_definition"]["parameters"]["review_policies"].pop("hi")
+        with self.assertRaisesRegex(ValueError, "exactly one"):
+            validate_definition(workflow, {"allow_copilot": True})
+        workflow = stress_pipeline.workflow()
+        workflow["job_definitions"][0]["job_definition"]["max_attempts"] = 2
+        with self.assertRaisesRegex(ValueError, "retried automatically"):
+            validate_definition(workflow, {"allow_copilot": True})
+
+    def test_existing_pipeline_config_remains_valid_and_dual_review_requires_distinct_models(self):
+        workflow = stress_pipeline.workflow()
+        easy = workflow["job_definitions"][0]["job_definition"]["parameters"]
+        easy.pop("dual_copilot_review")
+        easy["roles"]["verifier"] = {"provider": "ollama", "model": "phi4"}
+        easy["roles"]["dispute"] = {"provider": "off", "model": "off"}
+        validate_definition(workflow, {"allow_copilot": False})
+        easy["dual_copilot_review"] = True
+        easy["roles"]["verifier"] = {"provider": "copilot", "model": "same"}
+        easy["roles"]["dispute"] = {"provider": "copilot", "model": "same"}
+        with self.assertRaisesRegex(ValueError, "distinct named"):
+            validate_definition(workflow, {"allow_copilot": True})
+        easy["roles"]["dispute"]["model"] = "other"
+        medium = workflow["job_definitions"][1]["job_definition"]["parameters"]
+        medium["targets"] = [medium["roles"]["verifier"]["model"]]
+        with self.assertRaisesRegex(ValueError, "cannot review its own"):
+            validate_definition(workflow, {"allow_copilot": True})
+
+    def test_genai_adapter_isolates_processes_checks_consent_and_yields_at_target_boundaries(self):
+        store = ArtifactStore(self.directory / "pipeline")
+        client = MagicMock()
+        client.automation_run_id = 12
+        client._request.return_value.json.return_value = {
+            "agent_card_url": "http://127.0.0.1:5000/.well-known/agent-card.json"}
+        client.read_automation_run.side_effect = [
+            {"status": "running", "steps": []}, {"status": "pausing", "steps": []}]
+        parameters = stress_pipeline.workflow()["job_definitions"][0]["job_definition"]["parameters"]
+        with patch.object(stress_pipeline.subprocess, "run") as process:
+            with self.assertRaisesRegex(ValueError, "allow_copilot"):
+                stress_pipeline.execute(parameters, {"allow_copilot": False}, store, client, "easy")
+            process.assert_not_called()
+            client._request.assert_not_called()
+
+            def invoke(*args, **kwargs):
+                (store.path("easy-pipeline") / "outcome.json").write_text(json.dumps({
+                    "status": "target_completed", "runs": [{"run_id": "first"}],
+                }))
+                self.assertEqual(kwargs["cwd"], stress_pipeline.INTEGRATION)
+                self.assertEqual(kwargs["env"]["CLIOSIGHT_AUTO_REPORT"], "0")
+
+            process.side_effect = invoke
+            with self.assertRaises(stress_pipeline.PipelinePending):
+                stress_pipeline.execute(parameters, {"allow_copilot": True}, store, client, "easy")
+            process.assert_called_once()
+            self.assertEqual(client._request.call_count, 2)
+
     def test_daily_stress_workflow_reports_scores_and_incomplete_responses(self):
         workflow = stress_daily.workflow()
         validate_definition(workflow, {})
@@ -113,8 +181,55 @@ class AutomationTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "manifest"):
             stress_daily.validate_rows(stress_daily.TARGETS[0], [])
 
+    def test_closed_day_summary_validates_source_and_groups_results(self):
+        payload = test_a2a_reporting.A2AReportingReceiverTests.detailed_metrics()
+        first = payload["records"][0]
+        first["completed_at"] = "2025-01-01T20:00:00+00:00"
+        first["rule_difficulty"] = first["case_spec"]["rule_difficulty"] = "easy"
+        first["case_fingerprint"] = hashlib.sha256(
+            json.dumps(first["case_spec"], sort_keys=True, ensure_ascii=True).encode()
+        ).hexdigest()
+        second = copy.deepcopy(first)
+        second["lang"] = "hi"
+        second["verdict"] = {"pass": True}
+        payload.update(schema_version=3, run_id=first["run_id"], workload="complete-run",
+                       period_start="2025-01-01", period_end="2025-01-01", test_count=2,
+                       failure_count=1, records=[first, second])
+        rows = stress_test_dataset.rows_for_report(payload)
+        frame = pd.DataFrame(rows, columns=stress_test_dataset.COLUMNS)
+        summary = stress_aggregate.summarize(frame, "2025-01-02")
+        self.assertEqual(summary[["language", "passed", "failed"]].values.tolist(),
+                         [["en", 0, 1], ["hi", 1, 0]])
+        legacy = frame[list(stress_test_dataset.LEGACY_COLUMNS)]
+        self.assertTrue(stress_aggregate.summarize(legacy, "2025-01-02").equals(summary))
+        self.assertEqual(summary["date"].tolist(), ["2025-01-02"] * 2)
+
+        store = ArtifactStore(self.directory / "summary")
+        reference = store.write_table("source.csv", frame)
+        result = execute_job("summarize_genai_day", {"table": reference}, {"day": "2025-01-02"},
+                             store, self.client, "summary", "run")
+        self.assertEqual(len(store.read_table(result["table"])), 2)
+        workflow = stress_aggregate.workflow()
+        workflow["job_definitions"][1]["job_definition"]["parameters"]["day"] = "2025-01-02"
+        validate_definition(workflow, {"dataset_id": 1})
+        with patch.object(self.client, "read_dataset", return_value=frame, create=True):
+            run = WorkflowRunner(self.client, self.directory).run(workflow, {"dataset_id": 1}, "summary")
+        self.assertEqual(run["status"], "succeeded")
+        self.assertEqual(len(self.client.reports_created[0][1]), 2)
+        damaged = frame.copy()
+        damaged.loc[0, "passed"] = "true"
+        with self.assertRaisesRegex(ValueError, "do not match"):
+            stress_aggregate.summarize(damaged, "2025-01-02")
+        with self.assertRaisesRegex(ValueError, "one record per test"):
+            stress_aggregate.summarize(frame.iloc[:1], "2025-01-02")
+        with self.assertRaisesRegex(ValueError, "closed day"):
+            stress_aggregate.summarize(frame, "9999-12-31")
+
     def test_daily_workflow_uses_target_results_to_create_snapshot(self):
-        def fake_target(model, store, step):
+        policies = []
+
+        def fake_target(model, store, step, review_policy):
+            policies.append(review_policy)
             rows = [{
                 "model": model, "language": language, "kind": kind, "status": "completed",
                 "passed": True, "error": "", "verifier": "local", "case_fingerprint": "case",
@@ -124,9 +239,12 @@ class AutomationTests(unittest.TestCase):
             return store.write_json(step + "-responses.json", rows)
 
         runner = WorkflowRunner(self.client, self.directory)
+        workflow = stress_daily.workflow()
+        workflow["job_definitions"][0]["job_definition"]["parameters"]["review_policy"] = "human"
         with patch.object(stress_daily, "run_target", side_effect=fake_target):
-            result = runner.run(stress_daily.workflow(), {}, "daily-scores")
+            result = runner.run(workflow, {}, "daily-scores")
         self.assertEqual(result["status"], "succeeded")
+        self.assertEqual(policies, ["human"] + ["either"] * (len(stress_daily.TARGETS) - 1))
         self.assertEqual(result["outputs"]["report"]["id"], 1)
         overall = self.client.reports_created[0][1].iloc[0]
         self.assertEqual((overall["passed"], overall["completed"], overall["score_percent"]), (80, 80, 100))

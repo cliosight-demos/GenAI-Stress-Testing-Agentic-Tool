@@ -33,6 +33,123 @@ class A2AAppIntegrationTests(unittest.TestCase):
             capture_output=True, text=True, timeout=30,
         )
 
+    def test_baseline_review_columns_and_legacy_dataset_retry(self):
+        code = """
+import csv, hashlib, io, json
+import app
+from cliosight_app.genai import stress_test_dataset as datasets
+from tests.test_a2a_reporting import A2AReportingReceiverTests as Fixtures
+app.init_db()
+payload = Fixtures.detailed_metrics()
+record = payload['records'][0]
+record['kind'] = 'answer'
+record['case_spec']['baseline_tag'] = 'baseline-creation'
+record['verdict']['disputed'] = True
+record['human_language_review'] = {
+    'approved': False,
+    'response_fingerprint': hashlib.sha256(json.dumps(record['response'], sort_keys=True, ensure_ascii=True).encode()).hexdigest(),
+}
+payload.update(schema_version=3, run_id=record['run_id'], workload='complete-run',
+               period_start=record['completed_at'][:10], period_end=record['completed_at'][:10])
+new_rows = datasets.rows_for_report(payload)
+review_index = datasets.COLUMNS.index('human_reviewed')
+assert new_rows[0][review_index:review_index + 2] == ['true', 'true']
+legacy = io.StringIO(newline='')
+writer = csv.writer(legacy)
+writer.writerow(datasets.LEGACY_COLUMNS)
+writer.writerows([[row[datasets.COLUMNS.index(column)] for column in datasets.LEGACY_COLUMNS] for row in new_rows])
+with app.app.app_context():
+    app.db().execute("INSERT INTO users (id, username, password_hash) VALUES (1, 'owner', 'hash')")
+    dataset_id = app.create_dataset_record('GenAI stress test results - %s.csv' % payload['period_end'], legacy.getvalue(), 1)
+    report_id = app.create_report_record(1, dataset_id, 'old', legacy.getvalue())
+    app.db().execute("UPDATE reports SET stress_run_id=? WHERE id=?", (payload['run_id'], report_id))
+    app.db().commit()
+    app.import_stress_test_report(1, payload)
+    item = app.db().execute('SELECT * FROM datasets WHERE id=?', (dataset_id,)).fetchone()
+    headers, rows = app.parse_csv(item['content'])
+    assert headers == list(datasets.COLUMNS) and rows == new_rows
+    assert app.db().execute('SELECT content FROM reports WHERE id=?', (report_id,)).fetchone()[0] == legacy.getvalue()
+    app.import_stress_test_report(1, payload)
+    record['human_language_review']['response_fingerprint'] = 'stale'
+    assert datasets.rows_for_report(payload)[0][review_index] == 'false'
+"""
+        result = self.run_app(code)
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_baseline_report_displays_tag_and_separate_explanation_review(self):
+        code = """
+import app
+from flask import render_template
+from tests.test_a2a_reporting import A2AReportingReceiverTests as Fixtures
+payload = Fixtures.detailed_metrics()
+record = payload['records'][0]
+record['kind'] = 'answer'
+record['case_spec'].update(baseline_tag='baseline-creation', baseline_split='held-out')
+record['human_language_review'] = {'approved': False}
+record['language_advisory'] = {'approved': True, 'issues': []}
+record['reviewer_flagged_for_human_review'] = True
+record['human_reviewed'] = True
+with app.app.test_request_context('/'):
+    html = render_template('stress_report_detail.html', payload=payload, report='summary', created_at='today')
+assert 'baseline-creation' in html and 'held-out' in html
+assert 'numeric result' in html and 'Human explanation review' in html and 'Copilot advisory review' in html
+assert 'Flagged by reviewers for human attention:' in html and 'Human reviewed:' in html
+assert html.count('Yes') >= 2
+assert 'Answers flagged for human attention' in html and 'href="#record-' in html
+record.pop('reviewer_flagged_for_human_review')
+record['verdict']['disputed'] = True
+with app.app.test_request_context('/'):
+    html = render_template('stress_report_detail.html', payload=payload, report='summary', created_at='today')
+assert 'href="#record-' in html
+"""
+        result = self.run_app(code)
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_baseline_names_show_split_in_reports_and_new_artifacts(self):
+        code = """
+import copy, json, os, sqlite3
+import app
+import a2a_reporting
+from tests.test_a2a_reporting import A2AReportingReceiverTests as Fixtures
+app.init_db()
+with app.app.app_context():
+    app.db().execute("INSERT INTO users (id, username, password_hash) VALUES (1, 'owner', 'hash')")
+    app.db().commit()
+development = Fixtures.detailed_metrics()
+development['records'][0]['case_spec'].update(baseline_tag='baseline-creation', baseline_split='development')
+held_out = copy.deepcopy(development)
+held_out['records'][0]['case_spec']['baseline_split'] = 'held-out'
+ordinary = Fixtures.detailed_metrics()
+assert app.stress_run_report_name(development).startswith('Baseline - Development - ')
+assert app.stress_run_report_name(held_out).startswith('Baseline - Held-out - ')
+assert not app.stress_run_report_name(ordinary).startswith('Baseline')
+assert a2a_reporting.render_report(development).startswith('# Baseline - Development - GenAI stress-test report')
+assert a2a_reporting.render_report(ordinary).startswith('# GenAI stress-test report')
+mixed = copy.deepcopy(development)
+mixed['records'].extend(copy.deepcopy(held_out['records']))
+assert a2a_reporting.baseline_report_label(mixed) is None
+mixed['records'][1]['case_spec'].pop('baseline_tag')
+assert a2a_reporting.baseline_report_label(mixed) is None
+with sqlite3.connect(os.environ['CLIOSIGHT_A2A_REPORTING_DATABASE']) as connection:
+    for task, payload in [('dev', development), ('held', held_out), ('ordinary', ordinary)]:
+        connection.execute('INSERT INTO a2a_reporting_tasks VALUES (?, ?, ?, ?, ?, ?)',
+                           (task, 1, task, json.dumps(payload), 'old summary', 'today'))
+client = app.app.test_client()
+with client.session_transaction() as session:
+    session['user_id'] = 1
+    session['username'] = 'owner'
+listing = client.get('/stress-reports')
+assert listing.status_code == 200
+assert b'Baseline - Development' in listing.data and b'Baseline - Held-out' in listing.data
+assert ordinary['workload'].encode() in listing.data
+detail = client.get('/stress-reports/held')
+assert detail.status_code == 200 and b'<h1>Baseline - Held-out</h1>' in detail.data
+assert b'old summary' in detail.data
+assert b'<h1>Report details</h1>' in client.get('/stress-reports/ordinary').data
+"""
+        result = self.run_app(code)
+        self.assertEqual(result.returncode, 0, result.stderr)
+
     def test_registered_app_checks_owner_token_and_preserves_csrf(self):
         code = """
 import json
@@ -233,7 +350,7 @@ with app.app.app_context():
     dataset, report = datasets[0], reports[0]
     assert dataset['name'] == 'GenAI stress test results - 2026-12-15.csv'
     assert report['stress_run_id'] == 'original-run'
-    assert report['name'] == 'GenAI stress test run - Unspecified - ollama:aya-expanse:8b - 2026-12-15T00:15:00+05:30'
+    assert report['name'] == '2026-12-15T00:15:00+05:30 - ollama:aya-expanse:8b - Unspecified'
     assert report['source_dataset_id'] == dataset['id']
     assert len(app.parse_csv(report['content'])[1]) == 2
     _, rows, truncated, _ = app.query_dataset(dataset, report['saved_sql'])
@@ -302,10 +419,10 @@ record['case_fingerprint'] = hashlib.sha256(json.dumps(
 payload.update(schema_version=3, run_id=record['run_id'], workload='complete-run')
 payload = a2a_reporting.validate_report(payload)
 assert app.stress_run_report_name(payload) == (
-    'GenAI stress test run - Easy - ollama:aya-expanse:8b - 2026-12-14T12:00:00+00:00')
+    '2026-12-14T12:00:00+00:00 - ollama:aya-expanse:8b - Easy')
 mixed = copy.deepcopy(payload)
 mixed['records'].append(dict(mixed['records'][0], rule_difficulty='hard'))
-assert ' - Mixed - ' in app.stress_run_report_name(mixed)
+assert app.stress_run_report_name(mixed).endswith(' - Mixed')
 bad = copy.deepcopy(payload)
 bad['records'][0]['rule_difficulty'] = 'hard'
 try:
@@ -357,7 +474,7 @@ try:
         dataset = app.db().execute('SELECT * FROM datasets WHERE owner_id=1').fetchone()
         report = app.db().execute('SELECT * FROM reports WHERE owner_id=1').fetchone()
         assert report['stress_run_id'] == records[0]['run_id']
-        assert ' - Easy - ' in report['name']
+        assert report['name'].endswith(' - Easy')
         assert len(app.parse_csv(dataset['content'])[1]) == 2
         assert len(app.parse_csv(report['content'])[1]) == 2
 finally:

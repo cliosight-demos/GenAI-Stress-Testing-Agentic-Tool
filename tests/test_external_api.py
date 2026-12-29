@@ -4,10 +4,10 @@ import unittest
 from pathlib import Path
 from unittest.mock import Mock, patch
 
-import external_api
+from cliosight_app.data import external_api
 from automation_jobs import ArtifactStore, execute_job, validate_parameters
 from automation import validate_definition
-from automation_config import validate_config
+from cliosight_app.automation.automation_config import validate_config
 
 
 class ExternalApiImportTests(unittest.TestCase):
@@ -18,11 +18,11 @@ class ExternalApiImportTests(unittest.TestCase):
         response.iter_content.return_value = [content]
         return response
 
-    @patch("external_api._public_addresses")
+    @patch('cliosight_app.data.external_api._public_addresses')
     def test_imports_allowlisted_json_and_uses_environment_token(self, public):
         payload = {"data": {"items": [{"name": "Ada", "score": 3}, {"name": "Bo"}]}}
         response = self.response(json.dumps(payload).encode())
-        with patch("external_api.requests.get", return_value=response) as get, \
+        with patch('cliosight_app.data.external_api.requests.get', return_value=response) as get, \
                 patch.dict("os.environ", {"PUBLIC_API_TOKEN": "secret"}):
             frame = external_api.fetch_table({
                 "url": "https://api.example.com/v1/items", "data_path": "data.items",
@@ -33,11 +33,11 @@ class ExternalApiImportTests(unittest.TestCase):
         self.assertEqual(get.call_args.kwargs["headers"]["Authorization"], "Bearer secret")
         self.assertFalse(get.call_args.kwargs["allow_redirects"])
 
-    @patch("external_api._public_addresses")
+    @patch('cliosight_app.data.external_api._public_addresses')
     def test_pagination_stays_on_the_allowlisted_host(self, public):
         first = self.response(json.dumps({
             "items": [{"id": 1}], "next": "https://other.example/items"}).encode())
-        with patch("external_api.requests.get", return_value=first):
+        with patch('cliosight_app.data.external_api.requests.get', return_value=first):
             with self.assertRaisesRegex(external_api.UnsafeExternalUrl, "not allowlisted"):
                 external_api.fetch_table({
                     "url": "https://api.example.com/items", "data_path": "items",
@@ -48,24 +48,24 @@ class ExternalApiImportTests(unittest.TestCase):
                     "https://api.example.com:8443/items"):
             with self.subTest(url=url), self.assertRaises(external_api.UnsafeExternalUrl):
                 external_api.validate_url(url, ["api.example.com"])
-        with patch("external_api.socket.getaddrinfo", return_value=[
+        with patch('cliosight_app.data.external_api.socket.getaddrinfo', return_value=[
                 (2, 1, 6, "", ("127.0.0.1", 0))]):
             with self.assertRaisesRegex(external_api.UnsafeExternalUrl, "public"):
                 external_api.validate_url("https://local.example/items", ["local.example"])
 
-    @patch("external_api._public_addresses")
+    @patch('cliosight_app.data.external_api._public_addresses')
     def test_rejects_oversize_non_json_and_excess_rows(self, public):
-        with patch("external_api.requests.get",
+        with patch('cliosight_app.data.external_api.requests.get',
                    return_value=self.response(b"x" * (external_api.MAX_RESPONSE_BYTES + 1))):
             with self.assertRaisesRegex(ValueError, "5 MiB"):
                 external_api.fetch_table({
                     "url": "https://api.example.com/items"}, ["api.example.com"])
-        with patch("external_api.requests.get",
+        with patch('cliosight_app.data.external_api.requests.get',
                    return_value=self.response(b"<html>", content_type="text/html")):
             with self.assertRaisesRegex(ValueError, "must be JSON"):
                 external_api.fetch_table({
                     "url": "https://api.example.com/items"}, ["api.example.com"])
-        with patch("external_api.requests.get",
+        with patch('cliosight_app.data.external_api.requests.get',
                    return_value=self.response(json.dumps([{}, {}]).encode())):
             with self.assertRaisesRegex(ValueError, "row limit"):
                 external_api.fetch_table({
@@ -77,7 +77,7 @@ class ExternalApiImportTests(unittest.TestCase):
         validate_parameters("import_external_api", parameters)
         with tempfile.TemporaryDirectory() as directory:
             store = ArtifactStore(Path(directory))
-            with patch("external_api.fetch_table", return_value=__import__("pandas").DataFrame(
+            with patch('cliosight_app.data.external_api.fetch_table', return_value=__import__("pandas").DataFrame(
                     [{"id": 1}])) as fetch, patch.dict("app.app.config",
                                                        {"EXTERNAL_API_HOSTS": ("api.example.com",)}):
                 result = execute_job("import_external_api", {}, parameters, store,

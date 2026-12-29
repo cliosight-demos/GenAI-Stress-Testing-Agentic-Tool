@@ -6,5 +6,7 @@ from .harness import load as load_run
 from .harness import run, save_run
 from .client import GenAIStressClient
 from .scoreboard import build_scoreboard
+from .role_scores import build_role_scores, select_role_model
 
-__all__ = ["GenAIStressClient", "build_scoreboard", "compare_runs", "load_items", "load_run", "run", "save_run"]
+__all__ = ["GenAIStressClient", "build_scoreboard", "build_role_scores", "compare_runs",
+           "load_items", "load_run", "run", "save_run", "select_role_model"]

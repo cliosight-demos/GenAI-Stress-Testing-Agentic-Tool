@@ -2,8 +2,10 @@ import contextlib
 import io
 import json
 import os
+import subprocess
 import sys
 import tempfile
+from http.cookiejar import CookieJar
 from pathlib import Path
 import types
 import unittest
@@ -11,7 +13,7 @@ from unittest.mock import MagicMock, patch
 
 import pandas as pd
 
-import notebook_storage
+from cliosight_app.notebooks import notebook_storage
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -25,7 +27,7 @@ NOTEBOOKS = (
 
 
 def execute_notebook(name, replacements=None):
-    cleaned = notebook_storage.clean_notebook((ROOT / name).read_bytes())
+    cleaned = notebook_storage.clean_notebook((ROOT / "notebooks" / name).read_bytes())
     verification = notebook_storage.verify_python_code(cleaned)
     if not verification["valid"]:
         raise AssertionError(verification)
@@ -61,13 +63,36 @@ class GenaiNotebookTests(unittest.TestCase):
                     self.assertEqual((overall["passed"], overall["completed"], overall["score_percent"]),
                                      (12, 16, 75))
 
+    def test_notebook_finds_project_from_notebooks_directory(self):
+        path = ROOT / "notebooks" / "genai_automation_explorer.ipynb"
+        notebook = json.loads(path.read_text())
+        cell = next(cell for cell in notebook["cells"] if cell["cell_type"] == "code")
+        result = subprocess.run(
+            [sys.executable, "-c", "".join(cell["source"])],
+            cwd=path.parent, capture_output=True, text=True, timeout=30,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("Public client methods:", result.stdout)
+
     def test_scoreboard_notebook_persists_through_real_cliosight_client(self):
         from app import app, init_db
         from automation_worker import AccountClient
+        from cliosight import harness, web
 
         with tempfile.TemporaryDirectory() as directory, patch.dict(
             app.config, TESTING=True, DATABASE=str(Path(directory) / "app.sqlite3")
         ):
+            preview = execute_notebook("genai_scoreboard.ipynb")
+            server_app = web.App()
+            server_app.history = str(Path(directory) / "history")
+            for run in preview["runs"]:
+                harness.archive_run(run, server_app.history)
+            original_app = web.APP
+            web.APP = server_app
+            self.addCleanup(setattr, web, "APP", original_app)
+            server = web.serve("127.0.0.1", 0, block=False, load_config=False)
+            self.addCleanup(server.server_close)
+            self.addCleanup(server.shutdown)
             init_db()
             http = app.test_client()
             for path in ("/register", "/login"):
@@ -77,16 +102,26 @@ class GenaiNotebookTests(unittest.TestCase):
             with http.session_transaction() as state:
                 owner_id = state["user_id"]
             client = AccountClient(app, owner_id, "notebook", "http://localhost", 0)
+            client.session = types.SimpleNamespace(cookies=CookieJar())
             with patch("cliosight_client.CliosightClient", return_value=client), \
+                    patch.object(web, "authorize", return_value=200), \
                     patch.object(client, "login"), \
                     patch("builtins.input", return_value="notebook"), \
                     patch("getpass.getpass", return_value="test-notebook-password"):
                 result = execute_notebook("genai_scoreboard.ipynb", {
                     "PUBLISH_REPORT = False": "PUBLISH_REPORT = True",
+                    "USE_SAVED_RUNS = False": "USE_SAVED_RUNS = True",
+                    "SELECTED_RUN_IDS = []": "SELECTED_RUN_IDS = " + repr(
+                        [run[0]["run_id"] for run in preview["runs"]]
+                    ),
+                    "GENAI_URL = 'http://127.0.0.1:8765'": (
+                        f"GENAI_URL = 'http://127.0.0.1:{server.server_address[1]}'"
+                    ),
                 })
             self.assertEqual(len(client.reports()), 1)
             self.assertEqual(float(result["saved_overall"]["completed"]), 16)
             self.assertEqual(float(result["saved_overall"]["score_percent"]), 75)
+            self.assertEqual(result["saved_overall"]["coverage"], "unknown")
 
     def test_both_sdk_docs_and_notebook_are_served(self):
         from app import app

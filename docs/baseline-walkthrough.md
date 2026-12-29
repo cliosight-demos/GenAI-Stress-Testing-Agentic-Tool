@@ -1,4 +1,4 @@
-# GenAI UI walkthrough
+# Cliosight and GenAI UI walkthrough
 
 [Start both apps](../README.md#quick-start-run-and-use-the-apps) and sign in
 to Cliosight first. These screenshots show synthetic examples; controls can be
@@ -53,3 +53,21 @@ development and held-out splits. It is not a general rule selector.
 
 See the [baseline guide](../integrations/genai-stress-testing/README.md#baseline-creation)
 for case-review options, reporting requirements and limitations.
+
+## Review results in Cliosight
+
+After you explicitly send a completed, reviewed run, open **Reports** in
+Cliosight. Select **View** beside a saved report.
+
+![Cliosight reports showing baseline snapshots](images/baseline/cliosight-reports.png)
+
+The screenshot shows example reports for synthetic cases. The saved SQL is
+masked in the image.
+
+Open **Stress scoreboard** to explore received runs and historical demo groups.
+Use the filters to narrow the results.
+
+![Cliosight stress scoreboard and filters](images/baseline/cliosight-scoreboard.png)
+
+The scoreboard is descriptive. Different cases or settings do not establish
+which model is better.

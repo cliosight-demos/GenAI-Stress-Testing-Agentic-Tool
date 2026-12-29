@@ -17,19 +17,25 @@ import os
 import signal
 import socket
 import sqlite3
+import subprocess
+import sys
 import threading
 import time
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Iterator, Optional
 
 import pandas as pd
 import requests
 
-import automation_events as events
-import automation_mail
-import ml_storage
-import summarization
+from cliosight_app.automation import automation_events as events
+from cliosight_app.automation import automation_mail
+from cliosight_app.data import ml_storage
+from cliosight_app.ai import summarization
+from cliosight_app.ai import role_review_queue
+from cliosight_app.ai import ai_model_config
+from cliosight_app.ai import role_selection
 from app import INSTANCE, app, init_db
 from automation import WorkflowFailed, WorkflowPaused, WorkflowRunner
 from cliosight_client import CliosightClient
@@ -38,6 +44,10 @@ from cliosight_client import CliosightClient
 LOGGER = logging.getLogger("cliosight.worker")
 # Row summaries are written a few rows at a time, so due workflows are not kept waiting.
 SUMMARY_ROWS_PER_PASS = 10
+MODEL_DISCOVERY_CHECK_SECONDS = 300
+ROLE_REVIEW_CHECK_SECONDS = 30
+ROLE_CAPTURE_CHECK_SECONDS = 30
+GENAI_DIR = Path(__file__).resolve().parent / "integrations" / "genai-stress-testing"
 
 
 class _Response:
@@ -60,6 +70,7 @@ class AccountClient(CliosightClient):
     """
 
     def __init__(self, flask_app, user_id: int, username: str, base_url: str, run_id: int):
+        self.automation_run_id = run_id
         self.base_url = base_url.rstrip("/")
         self._http = flask_app.test_client()
         with self._http.session_transaction(base_url=self.base_url) as state:
@@ -99,7 +110,8 @@ def process_is_alive(pid: int) -> bool:
 
 def _steps(detail: dict) -> list:
     names = ("code", "status", "attempts", "error", "started_at", "finished_at")
-    return [{name: step[name] for name in names} for step in detail["steps"]]
+    return [{**{name: step[name] for name in names}, "output": step["output"]}
+            for step in detail["steps"]]
 
 
 class Worker:
@@ -113,6 +125,145 @@ class Worker:
         self.name = f"{self.host}:{os.getpid()}"
         # True while a row-summary request is part-way through.
         self.busy = False
+        self._discovery_thread = None
+        self._last_discovery_check = float("-inf")
+        self._role_review_thread = None
+        self._last_role_review_check = float("-inf")
+        self._role_capture_thread = None
+        self._last_role_capture_check = float("-inf")
+
+    def _role_owners(self):
+        with self.connect() as connection:
+            admin = connection.execute(
+                "SELECT id, username, password_hash FROM users ORDER BY id LIMIT 1").fetchone()
+            genai_owner = connection.execute(
+                "SELECT id, username, password_hash FROM users WHERE id=?",
+                (app.config.get("GENAI_UI_OWNER_ID"),),
+            ).fetchone()
+        return tuple((owner["id"], role_review_queue.owner_binding(owner)) if owner else None
+                     for owner in (admin, genai_owner))
+
+    def _run_role_capture(self, identifier, claim):
+        try:
+            subprocess.run(
+                [sys.executable, "-m", "cliosight_app.ai.role_capture_runner",
+                 "--database", str(role_review_queue.path_for(self.database)),
+                 "--account-database", self.database, "--id", identifier, "--claim", claim],
+                cwd=GENAI_DIR.parent.parent, check=True, timeout=25200, capture_output=True,
+            )
+        except (OSError, subprocess.CalledProcessError, subprocess.TimeoutExpired) as exc:
+            LOGGER.error("Role evaluation %s failed: %s", identifier, type(exc).__name__)
+            with closing(role_review_queue.connect(role_review_queue.path_for(self.database))) as connection:
+                role_review_queue.fail_capture(
+                    connection, identifier, claim,
+                    "Local evaluation failed; check model availability and worker logs. "
+                    "It will not be retried automatically.",
+                )
+
+    def start_role_capture(self):
+        now = time.monotonic()
+        if (now - self._last_role_capture_check < ROLE_CAPTURE_CHECK_SECONDS
+                or (self._role_capture_thread is not None and self._role_capture_thread.is_alive())):
+            return
+        self._last_role_capture_check = now
+        try:
+            owners = self._role_owners()
+            with closing(role_review_queue.connect(role_review_queue.path_for(self.database))) as connection:
+                role_review_queue.expire_captures(connection)
+                claim = role_review_queue.claim_capture(connection, *owners)
+        except sqlite3.Error:
+            LOGGER.exception("Could not check the role evaluation queue.")
+            return
+        if claim is not None:
+            self._role_capture_thread = threading.Thread(
+                target=self._run_role_capture, args=claim, name="role-capture")
+            try:
+                self._role_capture_thread.start()
+            except RuntimeError:
+                LOGGER.exception("Could not start role evaluation %s.", claim[0])
+                with closing(role_review_queue.connect(role_review_queue.path_for(self.database))) as connection:
+                    role_review_queue.fail_capture(connection, *claim, "Could not start role evaluation.")
+
+    def _run_role_review(self, identifier, claim):
+        python = os.environ.get("CLIOSIGHT_GENAI_PYTHON", sys.executable)
+        try:
+            subprocess.run(
+                [python, "-m", "cliosight_app.ai.role_committee_runner",
+                 "--database", str(role_review_queue.path_for(self.database)),
+                 "--account-database", self.database, "--id", identifier, "--claim", claim],
+                cwd=GENAI_DIR.parent.parent, check=True, timeout=6000, capture_output=True,
+            )
+        except (OSError, subprocess.CalledProcessError, subprocess.TimeoutExpired) as exc:
+            LOGGER.error("Committee review %s failed: %s", identifier, type(exc).__name__)
+            with closing(role_review_queue.connect(role_review_queue.path_for(self.database))) as connection:
+                role_review_queue.fail(
+                    connection, identifier, claim,
+                    "Committee review failed; check model availability and worker configuration. "
+                    "It will not be retried automatically.",
+                )
+
+    def start_role_review(self):
+        now = time.monotonic()
+        if (now - self._last_role_review_check < ROLE_REVIEW_CHECK_SECONDS
+                or (self._role_review_thread is not None and self._role_review_thread.is_alive())):
+            return
+        self._last_role_review_check = now
+        try:
+            admin, genai_owner = self._role_owners()
+            with closing(role_review_queue.connect(role_review_queue.path_for(self.database))) as connection:
+                role_review_queue.expire_interrupted(connection)
+                claim = role_review_queue.claim_due(connection, admin, genai_owner)
+        except sqlite3.Error:
+            LOGGER.exception("Could not check the committee review queue.")
+            return
+        if claim is not None:
+            self._role_review_thread = threading.Thread(
+                target=self._run_role_review, args=claim, name="role-review")
+            try:
+                self._role_review_thread.start()
+            except RuntimeError:
+                LOGGER.exception("Could not start committee review %s.", claim[0])
+                with closing(role_review_queue.connect(role_review_queue.path_for(self.database))) as connection:
+                    role_review_queue.fail(connection, *claim, "Could not start committee review.")
+
+    def _run_model_discovery(self) -> None:
+        python = os.environ.get("CLIOSIGHT_GENAI_PYTHON", sys.executable)
+        try:
+            subprocess.run(
+                [python, "-m", "cliosight.model_discovery", "--state",
+                 str(self.state_dir.parent / "model-discovery.json")],
+                cwd=GENAI_DIR, check=True, timeout=90,
+            )
+        except (OSError, subprocess.CalledProcessError, subprocess.TimeoutExpired) as exc:
+            LOGGER.error("Model discovery failed: %s", exc)
+
+    def start_model_discovery(self) -> None:
+        now = time.monotonic()
+        if (now - self._last_discovery_check < MODEL_DISCOVERY_CHECK_SECONDS
+                or (self._discovery_thread is not None and self._discovery_thread.is_alive())):
+            return
+        self._last_discovery_check = now
+        path = self.state_dir.parent / "model-discovery.json"
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+            previous = datetime.fromisoformat(data["last_attempt"])
+            if previous.utcoffset() is None:
+                raise ValueError("the last attempt has no timezone")
+            status = data["status"]
+            if status not in ("in_progress", "ok", "partial", "error"):
+                raise ValueError("invalid discovery status")
+        except FileNotFoundError:
+            pass
+        except (OSError, ValueError, TypeError, KeyError) as exc:
+            LOGGER.error("Cannot read model discovery schedule: %s", exc)
+            return
+        else:
+            delay = timedelta(minutes=5) if status == "in_progress" else timedelta(days=1)
+            if datetime.now(timezone.utc) - previous < delay:
+                return
+        self._discovery_thread = threading.Thread(target=self._run_model_discovery,
+                                                  name="model-discovery")
+        self._discovery_thread.start()
 
     @contextmanager
     def connect(self) -> Iterator[sqlite3.Connection]:
@@ -181,6 +332,11 @@ class Worker:
                     require_checkpoint=run["started_at"] is not None,
                 )
             except WorkflowPaused as exc:
+                if exc.pending:
+                    with self.connect() as connection, connection:
+                        connection.execute(
+                            "UPDATE automation_runs SET control_action='pause' "
+                            "WHERE id=? AND control_action IS NULL", (run["id"],))
                 detail = runner.get_run(exc.run_id)
                 return "paused" if not exc.cancelled else "cancelled", None, _steps(detail), None
             except WorkflowFailed as exc:
@@ -258,8 +414,34 @@ class Worker:
         batch = table["rows"][len(summaries):len(summaries) + SUMMARY_ROWS_PER_PASS]
         status = error = saved = None
         try:
+            model_name = job["model"]
+            if model_name is None:
+                try:
+                    model_name = ai_model_config.automation_model()
+                except ai_model_config.ModelConfigError as exc:
+                    raise summarization.ModelError(str(exc)) from exc
+                try:
+                    with self.connect() as connection:
+                        decision = role_selection.summary(
+                            connection, self.database, model_name, options["columns"], options["instructions"])
+                except (sqlite3.Error, OSError, ValueError, TypeError) as exc:
+                    raise summarization.ModelError("Could not resolve reviewed role evidence.") from exc
+                model_name = decision["selection"]["model"]
+                options["routing"] = {"selected": decision["selected"], "reason": decision["reason"]}
+                if decision["selected"]:
+                    options["routing"]["version"] = decision["selection"]["version"]
+                with self.connect() as connection, connection:
+                    changed = connection.execute(
+                        "UPDATE row_summary_requests SET model = ?, options_json = ? "
+                        "WHERE id = ? AND status = 'running' AND claimed_by = ? AND model IS NULL",
+                        (model_name, json.dumps(options, ensure_ascii=False), job["id"], self.name),
+                    ).rowcount
+                if not changed:
+                    LOGGER.info("Row summary %s was cancelled or reassigned.", job["id"])
+                    return True
             model, written = summarization.summarize_row_batch(
-                table["columns"], batch, options["columns"], options["instructions"])
+                table["columns"], batch, options["columns"], options["instructions"], model_name=model_name,
+                model_digest=options.get("routing", {}).get("version"))
         except summarization.ModelError as exc:
             status, error = "failed", str(exc)
         else:
@@ -378,6 +560,9 @@ def main() -> None:
     LOGGER.info("Worker %s started. Mailbox: %s.", worker.name, worker.maildir or "not configured")
     last_cleanup = float("-inf")
     while not stop.is_set():
+        worker.start_model_discovery()
+        worker.start_role_review()
+        worker.start_role_capture()
         worker.pass_once(stop)
         if time.monotonic() - last_cleanup > 3600:
             with worker.connect() as connection, connection:

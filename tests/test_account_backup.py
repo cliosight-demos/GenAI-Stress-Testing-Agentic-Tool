@@ -12,11 +12,11 @@ from io import BytesIO
 from pathlib import Path
 from unittest.mock import patch
 
-from account_backup import (
+from cliosight_app.accounts.account_backup import (
     BackupError, BackupVerificationError, build_account_backup, build_account_database_backup,
     restore_account_backup_to_empty_target, verify_account_backup,
 )
-from ml_storage import SCHEMA as ML_SCHEMA
+from cliosight_app.data.ml_storage import SCHEMA as ML_SCHEMA
 
 
 class AccountBackupTests(unittest.TestCase):
@@ -221,7 +221,7 @@ class AccountBackupTests(unittest.TestCase):
         try:
             self.assertEqual(connection.execute(
                 "SELECT owner_id, kind FROM ml_models").fetchall(), [(9, "classifier")])
-            from ml_storage import predict
+            from cliosight_app.data.ml_storage import predict
             restored_model = json.loads(connection.execute(
                 "SELECT model_json FROM ml_models").fetchone()[0])
             self.assertEqual(predict(restored_model, [["-1"], ["1"]]), ["a", "b"])
@@ -252,6 +252,29 @@ class AccountBackupTests(unittest.TestCase):
         finally:
             connection.close()
 
+    def test_demo_scoreboard_marker_survives_account_restore(self):
+        connection = sqlite3.connect(self.database)
+        connection.execute("ALTER TABLE datasets ADD COLUMN stress_demo_scoreboard INTEGER NOT NULL DEFAULT 0")
+        connection.execute("UPDATE datasets SET stress_demo_scoreboard=1 WHERE id=1")
+        connection.commit()
+        connection.close()
+        payload = build_account_database_backup(self.database, 1)
+        self.assertTrue(verify_account_backup(payload)["valid"])
+        from app import app, db, init_db
+
+        self.external_state.mkdir()
+        target = self.external_state / "target.sqlite3"
+        with patch.dict(app.config, {"DATABASE": str(target), "TESTING": True}):
+            init_db()
+            with app.app_context():
+                db().execute("INSERT INTO users (id, username, password_hash) VALUES (9, 'target', 'hash')")
+                db().commit()
+            restore_account_backup_to_empty_target(payload, target, 9)
+        with sqlite3.connect(target) as connection:
+            self.assertEqual(connection.execute(
+                "SELECT owner_id, stress_demo_scoreboard FROM datasets"
+            ).fetchall(), [(9, 1)])
+
     def test_database_backup_rejects_misreported_external_coverage(self):
         def claim_absent(document, manifest):
             manifest["coverage"]["workflow_runner_state"] = "absent"
@@ -269,7 +292,7 @@ class AccountBackupTests(unittest.TestCase):
                 build_account_database_backup(self.database, 1)
 
     def test_agent_audit_events_are_backed_up_only_for_the_owner(self):
-        from automation_events import agent_audit_event
+        from cliosight_app.automation.automation_events import agent_audit_event
 
         with sqlite3.connect(self.database) as connection:
             agent_audit_event(
@@ -548,7 +571,7 @@ class AccountBackupTests(unittest.TestCase):
             self.backup(a2a_reporting_database_path=path)
 
     def test_reporting_snapshot_is_consistent_during_wal_write(self):
-        import account_backup
+        from cliosight_app.accounts import account_backup
         from a2a_reporting import _insert_or_get_task
 
         path, metrics = self.reporting_database()
@@ -569,7 +592,7 @@ class AccountBackupTests(unittest.TestCase):
                 reporting_checks.append(True)
 
         try:
-            with patch("account_backup._check_integrity", side_effect=check):
+            with patch('cliosight_app.accounts.account_backup._check_integrity', side_effect=check):
                 payload = self.backup(a2a_reporting_database_path=path)
             self.assertEqual(reporting_checks, [True])
             self.assertEqual(verify_account_backup(payload)["a2a_reporting"]["task_count"], 1)
@@ -626,8 +649,8 @@ from io import BytesIO
 from pathlib import Path
 
 from app import app, db, init_db, store_dataset_table
-from account_backup import build_account_database_backup, verify_account_backup
-from account_backup import restore_account_backup_to_empty_target
+from cliosight_app.accounts.account_backup import build_account_database_backup, verify_account_backup
+from cliosight_app.accounts.account_backup import restore_account_backup_to_empty_target
 from werkzeug.security import generate_password_hash
 
 app.config["DATABASE"] = str(Path(os.environ["CLIOSIGHT_INSTANCE"]) / "app.sqlite3")

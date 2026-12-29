@@ -5,7 +5,7 @@ from pathlib import Path
 
 import nbformat
 
-import notebook_storage
+from cliosight_app.notebooks import notebook_storage
 
 
 class NotebookVerificationTests(unittest.TestCase):
@@ -113,7 +113,7 @@ class NotebookVerificationTests(unittest.TestCase):
         project = Path(__file__).resolve().parents[1]
         for name in notebook_storage.DEMO_FILES:
             with self.subTest(notebook=name):
-                content = notebook_storage.clean_notebook((project / name).read_bytes())
+                content = notebook_storage.clean_notebook((project / "notebooks" / name).read_bytes())
                 result = notebook_storage.verify_python_code(content)
                 self.assertTrue(result["valid"], result)
                 self.assertEqual(result["syntax_errors"], [])

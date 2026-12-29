@@ -10,7 +10,7 @@ conformance or end-to-end deployment: the matching receiver is implemented
 separately in the Cliosight repository root as `a2a_reporting.py` and is
 registered by the host app using four explicit environment variables. It has
 not been checked against the A2A TCK. See the
-[receiver guide](../../../A2A_REPORTING_RECEIVER.md) for registration,
+[receiver guide](../../../docs/A2A_REPORTING_RECEIVER.md) for registration,
 historical comparison, and backup details.
 
 The client rejects non-loopback, non-numeric, non-HTTP Agent Card and interface
@@ -20,6 +20,7 @@ and sends the metrics document below, with detailed run records only when
 explicitly configured or selected. Credentials and
 authorization are supplied out of band. Set a dedicated Bearer token scoped
 to the reporting receiver; it must not authorize general application access.
+
 The client requires 32–256 URL-safe characters; it never starts or repeats a
 stress test and never retries a submission.
 
@@ -72,6 +73,7 @@ case snapshots; older records without snapshots cannot be sent as detailed
 reports. The receiver returns those details as a JSON artifact and stores
 them in its private reporting database. Treat the database and output files
 as private; no credentials are included in the records.
+
 When connected to the Cliosight host app, the receiver also imports records
 into a normal owner-scoped dataset for the report's UTC end date. Each row
 contains a result and JSON-encoded cases and verdict; aggregate-only reports
@@ -89,6 +91,7 @@ Set `CLIOSIGHT_AUTO_REPORT=1`, `CLIOSIGHT_A2A_AGENT_CARD_URL` and the private
 completed run automatically. The UI displays whether automatic reporting is
 enabled. Rules, checks, prompts, responses and verdicts are sent to the
 configured local receiver and retained in its dataset and reporting database.
+
 Dataset events may trigger configured workflows; review those before enabling.
 Environment settings apply to the process that starts the UI. For example,
 when the receiver is already configured and its private token is stored in
@@ -103,6 +106,20 @@ python -m cliosight.cli ui --host 127.0.0.1 --port 8765
 
 Keep the token file private and out of version control. The receiver needs
 its own matching configuration when restarted; see the receiver guide.
+
+### Coordinating the local UI API
+
+The UI API exposes `instance` and `revision` in `GET /api/job`. An API client
+can include both `expected_instance` and `expected_revision` when changing the
+rule, difficulty, model configuration, or starting a job. The server rejects a
+stale pair with HTTP 409. Successful changes return the new pair in `state`;
+an accepted job returns its own revision in the HTTP 202 response. Poll
+`GET /api/job` and stop if either value changes before the job completes.
+
+This is an optimistic concurrency check, not an automation workflow, lease,
+authentication mechanism, or protection against edits outside the UI API.
+The instance changes on server restart. Clients must treat timeouts and
+interrupted jobs as uncertain and must not automatically repeat writes.
 
 One v3 document covers the entire run, including multiple languages and
 workloads. Its daily dataset uses the local date of the latest completed
@@ -199,6 +216,7 @@ exactly one of `task` or `message`. For a task, return an A2A 1.0 Task with a
 server-assigned `id` and `status.state`; successful report creation returns a
 completed task and deterministic report artifact. The client validates the
 envelope and task shape but does not poll task state or retrieve artifacts.
+
 The receiver enforces idempotency by fixed owner plus `run_id`: identical
 metrics return the existing task, while changed metrics return a conflict.
 

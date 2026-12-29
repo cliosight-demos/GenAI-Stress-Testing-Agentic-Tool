@@ -15,8 +15,8 @@ import pandas as pd
 import requests
 from werkzeug.serving import make_server
 
-import security_settings
-import summarization
+from cliosight_app import security_settings
+from cliosight_app.ai import summarization
 from app import app, db, init_db
 from automation_worker import Worker
 from cliosight_client import CliosightClient
@@ -40,13 +40,18 @@ class FakeOllama:
 
     def __init__(self, answer=None, models=("fixture:1b",)):
         self.prompts = []
+        self.used_models = []
         self.models = models
+        self.digests = {}
         self.answer = answer or (lambda prompt: json.dumps({"summary": f"Summary {len(self.prompts)}"}))
 
     def get(self, url, **_):
-        return FakeResponse({"models": [{"name": name} for name in self.models]})
+        return FakeResponse({"models": [{"name": name, **({"digest": self.digests[name]}
+                                                         if name in self.digests else {})}
+                                        for name in self.models]})
 
     def post(self, url, **options):
+        self.used_models.append(options["json"]["model"])
         self.prompts.append(options["json"]["system"] + options["json"]["prompt"])
         return FakeResponse({"done": True, "response": self.answer(self.prompts[-1])})
 
@@ -255,6 +260,34 @@ class SummarizationTests(unittest.TestCase):
         for _ in range(summarization.MAX_ACTIVE_REQUESTS):
             self.post("/api/tables/row-summaries", {"table": big, "limit": 1}, 202)
         self.post("/api/tables/row-summaries", {"table": big, "limit": 1}, 429)
+
+    def test_row_summary_keeps_its_model_across_batches_and_recovery(self):
+        self.model.models = ("fixture:1b", "replacement:1b")
+        table = {"columns": ["value"], "rows": [[str(number)] for number in range(12)]}
+        queued = self.post("/api/tables/row-summaries", {"table": table}, 202)
+        self.assertTrue(self.worker.run_row_summaries())
+        self.assertEqual(len(self.model.used_models), 10)
+        with patch.dict(os.environ, {"CLIOSIGHT_OLLAMA_MODEL": "replacement:1b"}):
+            with self.worker.connect() as connection, connection:
+                self.assertEqual(summarization.requeue_interrupted(
+                    connection, self.worker.host, lambda pid: False), 1)
+            self.finish()
+        done = self.client.get(f"/api/row-summaries/{queued['id']}").get_json()
+        self.assertEqual(done["status"], "succeeded")
+        self.assertEqual(done["model"], "fixture:1b")
+        self.assertEqual(self.model.used_models, ["fixture:1b"] * 12)
+
+    def test_row_summary_fails_instead_of_switching_if_pinned_model_disappears(self):
+        table = {"columns": ["value"], "rows": [[str(number)] for number in range(12)]}
+        queued = self.post("/api/tables/row-summaries", {"table": table}, 202)
+        self.assertTrue(self.worker.run_row_summaries())
+        self.model.models = ("replacement:1b",)
+        with patch.dict(os.environ, {"CLIOSIGHT_OLLAMA_MODEL": "replacement:1b"}):
+            self.finish()
+        done = self.client.get(f"/api/row-summaries/{queued['id']}").get_json()
+        self.assertEqual(done["status"], "failed")
+        self.assertIn("fixture:1b", done["error"])
+        self.assertEqual(self.model.used_models, ["fixture:1b"] * 10)
 
     def test_python_client_summarizes_reports_datasets_and_dataframes(self):
         created = self.report(["name", "amount"], [["Alice", "10"], ["Bob", "30"], ["Cara", "50"]])

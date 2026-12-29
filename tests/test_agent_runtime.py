@@ -11,10 +11,10 @@ from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 import requests
-import agent_runtime
-import ai_model_config
-import automation_config
-import summarization
+from cliosight_app.ai import agent_runtime
+from cliosight_app.ai import ai_model_config
+from cliosight_app.automation import automation_config
+from cliosight_app.ai import summarization
 from app import app, db, init_db
 from cliosight_client import CliosightClient
 from werkzeug.serving import make_server
@@ -32,7 +32,7 @@ class AgentRuntimeTests(unittest.TestCase):
         self.http.get.return_value = response({"models": [
             {"name": "qwen3.6:27b"}, {"name": "phi4:latest"}
         ]})
-        session = patch("agent_runtime.requests.Session")
+        session = patch('cliosight_app.ai.agent_runtime.requests.Session')
         self.session = session.start()
         self.addCleanup(session.stop)
         self.session.return_value.__enter__.return_value = self.http
@@ -371,7 +371,7 @@ class AgentApiTests(unittest.TestCase):
             })})
             http = MagicMock()
             http.get.return_value, http.post.return_value = tags, generated
-            with patch("automation_config.requests.Session") as factory:
+            with patch('cliosight_app.automation.automation_config.requests.Session') as factory:
                 factory.return_value.__enter__.return_value = http
                 automation_config.generate_config_draft("trigger", "Track changes.")
             self.assertEqual(http.post.call_args.kwargs["json"]["model"], "task:test")
@@ -385,11 +385,23 @@ class AgentApiTests(unittest.TestCase):
             self.assertEqual(self.alice.get(path).status_code, 503)
             with self.assertRaises(ai_model_config.ModelConfigError):
                 ai_model_config.automation_model()
-            with patch("ai_model_config.os.replace", side_effect=OSError("cannot write")):
+            with patch('cliosight_app.ai.ai_model_config.os.replace', side_effect=OSError("cannot write")):
                 result = self.alice.put(path, json=config,
                                         headers={"X-CSRF-Token": self.token(self.alice)})
             self.assertEqual(result.status_code, 503)
             self.assertEqual(Path(self.directory.name, "ai-models.json").read_text(), "invalid")
+
+    def test_model_discovery_status_is_admin_only_and_reports_invalid_state(self):
+        path = "/api/ai/model-discovery"
+        with patch.dict(os.environ, {"CLIOSIGHT_INSTANCE": self.directory.name}):
+            self.assertEqual(self.bob.get(path).status_code, 403)
+            self.assertEqual(self.alice.get(path).get_json(), {"status": "not_run", "sources": {}})
+            saved = {"status": "partial", "sources": {"copilot": {"status": "error"}}}
+            file = Path(self.directory.name, "model-discovery.json")
+            file.write_text(json.dumps(saved), encoding="utf-8")
+            self.assertEqual(self.alice.get(path).get_json(), saved)
+            file.write_text("invalid", encoding="utf-8")
+            self.assertEqual(self.alice.get(path).status_code, 503)
 
     def test_account_scoped_read_only_tools_and_csrf(self):
         report = self.post_json(self.alice, "/api/reports", {
@@ -572,9 +584,9 @@ class AgentApiTests(unittest.TestCase):
             query = self.post_json(self.alice, "/api/agent/query", {"goal": "Approved"})
         data = {"request_id": query.json["request_id"], "name": "Draft", "answer": "reviewed"}
         now = datetime(2026, 12, 15, 0, 0, tzinfo=timezone.utc)
-        with patch("automation_events.utc_now", return_value=now):
+        with patch('cliosight_app.automation.automation_events.utc_now', return_value=now):
             expired = self.post_json(self.alice, "/api/agent/proposals", data).json
-        with patch("automation_events.utc_now", return_value=now + timedelta(minutes=16)):
+        with patch('cliosight_app.automation.automation_events.utc_now', return_value=now + timedelta(minutes=16)):
             path = f"/api/agent/proposals/{expired['proposal_id']}"
             self.assertEqual(self.alice.get(path).json["status"], "expired")
             self.assertEqual(self.post_json(self.alice, path + "/approve", {
@@ -589,7 +601,7 @@ class AgentApiTests(unittest.TestCase):
         self.assertEqual(self.alice.get("/api/reports").json["reports"], [])
 
     def test_agent_proposal_approval_rolls_back_if_audit_write_fails(self):
-        import automation_events
+        from cliosight_app.automation import automation_events
 
         with patch("app.agent_runtime.run", return_value={
             "answer": "reviewed", "review": {"approved": True}, "tool": None,
@@ -606,7 +618,7 @@ class AgentApiTests(unittest.TestCase):
                 raise sqlite3.OperationalError("synthetic audit failure")
             return original(connection, owner_id, proposal_id, phase, payload)
 
-        with patch("automation_events.agent_proposal_event", side_effect=fail_approval):
+        with patch('cliosight_app.automation.automation_events.agent_proposal_event', side_effect=fail_approval):
             with self.assertRaises(sqlite3.OperationalError):
                 self.post_json(self.alice, path, {"confirmation": proposal["confirmation"]})
         self.assertEqual(self.alice.get("/api/reports").json["reports"], [])

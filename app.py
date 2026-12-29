@@ -2,6 +2,7 @@ import csv
 import hashlib
 import hmac
 import io
+import importlib
 import json
 import math
 import os
@@ -34,22 +35,29 @@ from sqlglot import exp
 from jsonschema import ValidationError
 from sqlglot.errors import ParseError, TokenError
 
-import automation_events as events
-import account_backup
-import account_integrity
-import ai_model_config
-import agent_runtime
-import ml_storage
-import mysql_storage
-import notebook_storage as notebooks
-import jupyter_admin
-import security_settings
-import summarization
-import stress_test_dataset
-from automation_mail import ADDRESS_PATTERN, MailError, send_summary_email
+from a2a_reporting import baseline_report_label
+from cliosight_app.automation import automation_events as events
+from cliosight_app.accounts import account_backup
+from cliosight_app.accounts import account_integrity
+from cliosight_app.ai import ai_model_config
+from cliosight_app.ai import agent_runtime
+from cliosight_app.ai import role_review_queue
+from cliosight_app.ai import role_capture
+from cliosight_app.ai import role_selection
+from cliosight_app.data import ml_storage
+from cliosight_app.data import mysql_storage
+from cliosight_app.notebooks import notebook_storage as notebooks
+from cliosight_app.notebooks import jupyter_admin
+from cliosight_app import security_settings
+from cliosight_app.ai import summarization
+from cliosight_app.genai import stress_aggregate
+from cliosight_app.genai import stress_daily
+from cliosight_app.genai import stress_pipeline
+from cliosight_app.genai import stress_test_dataset
+from cliosight_app.automation.automation_mail import ADDRESS_PATTERN, MailError, send_summary_email
 from data_preparation import prepare_ml_splits, prepare_rows, quality_summary
 from automation import validate_definition
-from automation_config import DraftGenerationError, generate_config_draft, validate_config
+from cliosight_app.automation.automation_config import DraftGenerationError, generate_config_draft, validate_config
 
 
 ROOT = Path(__file__).resolve().parent
@@ -116,9 +124,18 @@ def db():
     return g.db
 
 
+def role_review_db():
+    if "role_review_db" not in g:
+        g.role_review_db = role_review_queue.connect(role_review_queue.path_for(app.config["DATABASE"]))
+    return g.role_review_db
+
+
 @app.teardown_appcontext
 def close_db(error):
     connection = g.pop("db", None)
+    if connection is not None:
+        connection.close()
+    connection = g.pop("role_review_db", None)
     if connection is not None:
         connection.close()
 
@@ -183,6 +200,7 @@ def init_db():
         db().executescript(events.SCHEMA)
         db().executescript(summarization.SCHEMA)
         db().executescript(ml_storage.SCHEMA)
+        role_review_queue.initialize(role_review_queue.path_for(app.config["DATABASE"]))
         db().execute("BEGIN IMMEDIATE")
         event_columns = {row["name"] for row in db().execute("PRAGMA table_info(automation_events)")}
         for column in ("archive_id", "archived_at", "archive_expires_at"):
@@ -207,6 +225,25 @@ def init_db():
             db().execute("ALTER TABLE datasets ADD COLUMN storage_backend TEXT NOT NULL DEFAULT 'sqlite'")
         if "storage_key" not in columns:
             db().execute("ALTER TABLE datasets ADD COLUMN storage_key TEXT")
+        if "stress_demo_scoreboard" not in columns:
+            db().execute(
+                "ALTER TABLE datasets ADD COLUMN stress_demo_scoreboard INTEGER NOT NULL DEFAULT 0 "
+                "CHECK (stress_demo_scoreboard IN (0, 1))"
+            )
+        if db().execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='stress_demo_scoreboard_sources'"
+        ).fetchone():
+            invalid = db().execute(
+                "SELECT 1 FROM stress_demo_scoreboard_sources s LEFT JOIN datasets d ON d.id=s.dataset_id "
+                "WHERE d.id IS NULL OR d.owner_id != s.owner_id LIMIT 1"
+            ).fetchone()
+            if invalid:
+                raise ValueError("Invalid demo scoreboard dataset ownership")
+            db().execute(
+                "UPDATE datasets SET stress_demo_scoreboard=1 "
+                "WHERE id IN (SELECT dataset_id FROM stress_demo_scoreboard_sources)"
+            )
+            db().execute("DROP TABLE stress_demo_scoreboard_sources")
         for item in db().execute("SELECT id, content FROM datasets WHERE storage_backend = 'sqlite'").fetchall():
             name = dataset_table_name(item["id"])
             existing = db().execute(
@@ -265,6 +302,18 @@ def too_many_requests(message, retry_after):
     response.status_code = 429
     response.headers["Retry-After"] = str(retry_after)
     return response
+
+
+@app.before_request
+def canonical_local_browser_host():
+    if (SECURITY["HOSTED"] or app.config["SESSION_COOKIE_SECURE"]
+            or request.method not in ("GET", "HEAD") or request.scheme != "http"
+            or request.remote_addr not in ("127.0.0.1", "::1")
+            or request.host.lower() != "localhost:5000" or request.path.startswith("/api/")
+            or not any(mime == "text/html" and quality > 0
+                       for mime, quality in request.accept_mimetypes)):
+        return None
+    return redirect(urlparse(request.url)._replace(netloc="127.0.0.1:5000").geturl())
 
 
 @app.before_request
@@ -393,13 +442,14 @@ def stress_report_summaries(owner_id):
         rows = connection.execute(
             "SELECT task_id, created_at, json_extract(payload_json, '$.workload'), "
             "json_extract(payload_json, '$.model'), json_extract(payload_json, '$.failure_count'), "
-            "json_extract(payload_json, '$.test_count') FROM a2a_reporting_tasks "
+            "json_extract(payload_json, '$.test_count'), payload_json FROM a2a_reporting_tasks "
             "WHERE owner_id = ? ORDER BY created_at DESC, task_id DESC",
             (owner_id,),
-        ).fetchall()
-    return [{"id": task_id, "created_at": created_at, "workload": workload,
-             "model": model, "failure_count": failures, "test_count": count}
-            for task_id, created_at, workload, model, failures, count in rows]
+        )
+        return [{"id": task_id, "created_at": created_at, "workload": workload,
+                 "model": model, "failure_count": failures, "test_count": count,
+                 "baseline_label": baseline_report_label(json.loads(payload_json))}
+                for task_id, created_at, workload, model, failures, count, payload_json in rows]
 
 
 @app.get("/stress-reports")
@@ -407,10 +457,84 @@ def stress_report_summaries(owner_id):
 def stress_reports():
     try:
         reports = stress_report_summaries(session["user_id"])
-    except sqlite3.Error:
+    except (sqlite3.Error, ValueError):
         app.logger.exception("Could not read stress-test reports.")
         abort(503, "Stress-test reports are unavailable.")
     return render_template("stress_reports.html", reports=reports)
+
+
+@app.get("/stress-scoreboard")
+@login_required
+def stress_scoreboard():
+    return render_template("stress_scoreboard.html")
+
+
+@app.get("/api/stress-scoreboard")
+@login_required
+def api_stress_scoreboard():
+    path = app.config.get("A2A_REPORTING_DATABASE")
+    if path is None:
+        abort(503, "The stress-test reporting receiver is not configured.")
+    try:
+        with closing(sqlite3.connect(Path(path).as_uri() + "?mode=ro", uri=True)) as connection:
+            rows = connection.execute(
+                "SELECT task_id, created_at, json_extract(payload_json, '$.run_id'), "
+                "json_extract(payload_json, '$.model'), json_extract(payload_json, '$.period_end'), "
+                "json_extract(payload_json, '$.test_count'), json_extract(payload_json, '$.failure_count') "
+                "FROM a2a_reporting_tasks WHERE owner_id = ? "
+                "AND json_extract(payload_json, '$.schema_version') = 3 "
+                "ORDER BY created_at DESC, task_id DESC",
+                (session["user_id"],),
+            ).fetchall()
+        results = []
+        for task_id, received, run_id, model, day, tests, failures in rows:
+            if (not all(isinstance(value, str) and value for value in (task_id, received, run_id, model, day))
+                    or type(tests) is not int or type(failures) is not int
+                    or tests < 1 or not 0 <= failures <= tests):
+                raise ValueError("Invalid stored complete-run metrics")
+            results.append({
+                "task_id": task_id, "received_at": received, "run_id": run_id,
+                "model": model, "day": day, "passed": tests - failures,
+                "tests": tests, "score_percent": round(100 * (tests - failures) / tests, 2),
+                "report_url": url_for("stress_report_detail", task_id=task_id),
+            })
+        groups = []
+        sources = db().execute(
+            "SELECT id, content, storage_backend FROM datasets "
+            "WHERE owner_id=? AND stress_demo_scoreboard=1 ORDER BY id",
+            (session["user_id"],),
+        ).fetchall()
+        for source in sources:
+            if source["storage_backend"] != "sqlite":
+                raise ValueError("Demo scoreboard dataset must use SQLite")
+            headers, summary_rows = parse_csv(source["content"])
+            if headers != list(stress_test_dataset.DEMO_SUMMARY_COLUMNS):
+                raise ValueError("Invalid demo scoreboard dataset schema")
+            for values in summary_rows:
+                row = dict(zip(headers, values))
+                day = datetime.strptime(row["date"], "%Y-%m-%d").date().isoformat()
+                if day != row["date"] or not all(
+                    row[key].strip() for key in ("date_note", "model", "difficulty", "difficulty_source", "language")
+                ):
+                    raise ValueError("Invalid demo scoreboard group")
+                passed, failed, tests = (int(row[key]) for key in ("passed", "failed", "tests"))
+                if passed < 0 or failed < 0 or tests < 1 or passed + failed != tests:
+                    raise ValueError("Invalid demo scoreboard counts")
+                score = round(100 * passed / tests, 2)
+                if float(row["pass_percent"]) != score:
+                    raise ValueError("Invalid demo scoreboard percentage")
+                groups.append({
+                    "day": day, "model": row["model"], "difficulty": row["difficulty"],
+                    "language": row["language"], "passed": passed, "tests": tests,
+                    "score_percent": score,
+                    "report_url": url_for("dataset", dataset_id=source["id"]),
+                })
+    except (sqlite3.Error, ValueError):
+        app.logger.exception("Could not read the stress-test scoreboard.")
+        abort(503, "The stress-test scoreboard is unavailable.")
+    response = jsonify(runs=results, demo_groups=groups)
+    response.headers["Cache-Control"] = "no-store"
+    return response
 
 
 @app.get("/python-sdk")
@@ -425,7 +549,7 @@ def project_overview():
 
 @app.get("/python-sdk/scoreboard.ipynb")
 def scoreboard_notebook():
-    return send_file(ROOT / "genai_scoreboard.ipynb", as_attachment=True,
+    return send_file(ROOT / "notebooks" / "genai_scoreboard.ipynb", as_attachment=True,
                      download_name="genai_scoreboard.ipynb")
 
 
@@ -448,7 +572,8 @@ def stress_report_detail(task_id):
     except (sqlite3.Error, ValueError):
         app.logger.exception("Could not read the stress-test report.")
         abort(503, "Stress-test report is unavailable.")
-    return render_template("stress_report_detail.html", payload=payload, report=row[1], created_at=row[2])
+    return render_template("stress_report_detail.html", payload=payload, report=row[1], created_at=row[2],
+                           baseline_label=baseline_report_label(payload))
 
 
 def emit_event(owner_id, event_type, payload):
@@ -688,8 +813,9 @@ def stress_run_report_name(payload):
     levels = {record.get("rule_difficulty") for record in payload["records"]}
     labels = {"easy": "Easy", "medium": "Medium", "hard": "Hard", "custom": "Existing rules", None: "Unspecified"}
     level = labels[next(iter(levels))] if len(levels) == 1 else "Mixed"
-    return ("GenAI stress test run - %s - %s - %s" %
-            (level, payload["model"], completed.isoformat(timespec="seconds")))
+    label = baseline_report_label(payload)
+    prefix = label + " - " if label else ""
+    return "%s%s - %s - %s" % (prefix, completed.isoformat(timespec="seconds"), payload["model"], level)
 
 
 def import_stress_test_report(owner_id, payload):
@@ -714,6 +840,17 @@ def import_stress_test_report(owner_id, payload):
             if item["storage_backend"] != "sqlite":
                 raise ValueError("The daily stress-test dataset must use SQLite.")
             headers, rows = parse_csv(item["content"])
+            if headers == list(stress_test_dataset.LEGACY_COLUMNS):
+                if item["draft"] is not None:
+                    raise ValueError("Save or discard the daily dataset's working copy before importing.")
+                rows = stress_test_dataset.upgrade_legacy_rows(rows)
+                content = stress_test_dataset.write_csv(rows)
+                if len(content.encode("utf-8")) > 5 * 1024 * 1024:
+                    raise ValueError("The daily stress-test dataset would exceed 5 MB.")
+                store_dataset_table(dataset_id, content)
+                db().execute("UPDATE datasets SET content = ? WHERE id = ?", (content, dataset_id))
+                emit_event(owner_id, "dataset.updated", {"dataset_id": dataset_id, "name": name})
+                headers = list(stress_test_dataset.COLUMNS)
             if headers != list(stress_test_dataset.COLUMNS):
                 raise ValueError("The daily stress-test dataset has an incompatible schema.")
             matching = [row for row in rows if row[0] == payload["run_id"]]
@@ -736,7 +873,12 @@ def import_stress_test_report(owner_id, payload):
                 (owner_id, payload["run_id"]),
             ).fetchone()
             if saved:
-                if saved["source_dataset_id"] != dataset_id or saved["content"] != run_content:
+                saved_headers, saved_rows = parse_csv(saved["content"])
+                if saved_headers == list(stress_test_dataset.LEGACY_COLUMNS):
+                    saved_content = stress_test_dataset.write_csv(stress_test_dataset.upgrade_legacy_rows(saved_rows))
+                else:
+                    saved_content = saved["content"]
+                if saved["source_dataset_id"] != dataset_id or saved_content != run_content:
                     raise ValueError("The existing run report has changed or has a different source.")
             else:
                 report_name = stress_run_report_name(payload)
@@ -1172,7 +1314,7 @@ def visible_demo_notebooks():
         for name in notebooks.DEMO_FILES:
             if name in hidden:
                 continue
-            path = ROOT / name
+            path = ROOT / "notebooks" / name
             if not path.is_symlink() and path.is_file():
                 demos.append({"name": name, "size_bytes": path.stat().st_size})
     return demos
@@ -1246,7 +1388,7 @@ def change_jupyter_password():
 def demo_notebook_path(key):
     if key not in notebooks.DEMO_FILES:
         abort(404)
-    path = ROOT / key
+    path = ROOT / "notebooks" / key
     if path.is_symlink() or not path.is_file():
         abort(404)
     return path
@@ -1295,7 +1437,7 @@ def open_notebook(key):
     item = checked_launch(key)
     lab = verified_managed_lab_url()
     if item is None:
-        return render_template("open_notebook.html", lab_url=lab + key)
+        return render_template("open_notebook.html", lab_url=lab + "notebooks/" + key)
     return launch_private_notebook(item, lab)
 
 
@@ -1471,6 +1613,9 @@ def automation_page():
         "workflow": json.loads((ROOT / "examples" / "simple_manual_workflow.json").read_text()),
         "integrity": json.loads((ROOT / "examples" / "integrity_workflow.json").read_text()),
         "backup": json.loads((ROOT / "examples" / "database_backup_workflow.json").read_text()),
+        "daily_easy": stress_daily.workflow(),
+        "genai_summary": stress_aggregate.workflow(),
+        "genai_pipeline": stress_pipeline.workflow(),
     }
     trigger_examples = json.loads((ROOT / "examples" / "workflow_triggers.json").read_text())
     return render_template("automation.html", configs=configs, examples=examples,
@@ -1971,6 +2116,19 @@ def api_session():
     return jsonify(csrf_token=session["csrf"], username=session.get("username"))
 
 
+@app.get("/api/genai-access")
+@login_required
+def api_genai_access():
+    owner_id = app.config.get("GENAI_UI_OWNER_ID")
+    if owner_id is None:
+        abort(503, "GenAI workspace owner is not configured.")
+    if session["user_id"] != owner_id:
+        abort(403, "The GenAI workspace is restricted to its owner.")
+    if db().execute("SELECT 1 FROM users WHERE id=?", (owner_id,)).fetchone() is None:
+        abort(403, "The GenAI workspace owner is unavailable.")
+    return jsonify(allowed=True)
+
+
 @app.get("/api/datasets")
 @login_required
 def api_datasets():
@@ -2029,6 +2187,182 @@ def api_ai_model_config():
     except ai_model_config.ModelConfigError:
         app.logger.exception("Could not read server AI model settings.")
         abort(503, "The server model configuration could not be read.")
+
+
+@app.get("/api/ai/model-discovery")
+@login_required
+def api_ai_model_discovery():
+    if db().execute("SELECT MIN(id) FROM users").fetchone()[0] != session["user_id"]:
+        abort(403, "Only the server administrator can view model discovery.")
+    try:
+        return jsonify(ai_model_config.discovery_status())
+    except ai_model_config.ModelConfigError:
+        app.logger.exception("Could not read model discovery status.")
+        abort(503, "The model discovery status could not be read.")
+
+
+def authorize_role_evidence(scope):
+    if scope == "cliosight":
+        owner_id = db().execute("SELECT MIN(id) FROM users").fetchone()[0]
+    elif scope == "genai":
+        owner_id = app.config.get("GENAI_UI_OWNER_ID")
+    else:
+        abort(400, "Choose the Cliosight or GenAI evidence scope.")
+    if owner_id is None or session["user_id"] != owner_id:
+        abort(403, "Only the application owner can manage role evidence.")
+
+
+def role_evidence_owner():
+    owner = db().execute("SELECT id, username, password_hash FROM users WHERE id=?",
+                         (session["user_id"],)).fetchone()
+    if owner is None:
+        abort(403, "The evidence owner is unavailable.")
+    return owner, role_review_queue.owner_binding(owner)
+
+
+@app.route("/api/ai/role-captures", methods=["GET", "POST"])
+@login_required
+def api_role_captures():
+    if request.method == "GET":
+        scope = request.args.get("scope")
+        authorize_role_evidence(scope)
+        owner, binding = role_evidence_owner()
+        return jsonify(captures=role_review_queue.list_captures(role_review_db(), owner["id"], binding, scope))
+    payload = request_json_object()
+    if (set(payload) != {"scope", "evaluation", "confirm_copilot"}
+            or payload["confirm_copilot"] is not True):
+        abort(400, "Confirm potential Copilot committee review and charges.")
+    authorize_role_evidence(payload["scope"])
+    owner, binding = role_evidence_owner()
+    try:
+        kind, _, _, _ = role_capture._validate(payload["evaluation"])
+        if (payload["scope"], kind) not in (("cliosight", "row_summary"), ("genai", "verifier")):
+            raise ValueError("The evaluation task does not match the application scope.")
+        identifier = role_review_queue.submit_capture(
+            role_review_db(), owner["id"], binding, payload["scope"], payload["evaluation"])
+    except (ValueError, TypeError) as exc:
+        abort(400, str(exc))
+    return jsonify(role_review_queue.get_capture(role_review_db(), identifier, owner["id"], binding)), 202
+
+
+@app.route("/api/ai/role-routing", methods=["GET", "PUT"])
+@login_required
+def api_role_routing():
+    if request.method == "GET":
+        scope = request.args.get("scope")
+        authorize_role_evidence(scope)
+        return jsonify(scope=scope, enabled=role_review_queue.routing_enabled(role_review_db(), scope))
+    payload = request_json_object()
+    if set(payload) != {"scope", "enabled"} or type(payload["enabled"]) is not bool:
+        abort(400, "Provide the application scope and a boolean routing setting.")
+    authorize_role_evidence(payload["scope"])
+    role_review_queue.set_routing_enabled(role_review_db(), payload["scope"], payload["enabled"])
+    return jsonify(payload)
+
+
+@app.post("/api/ai/role-routing/resolve-verifier")
+@login_required
+def api_resolve_genai_verifier():
+    authorize_role_evidence("genai")
+    payload = request_json_object()
+    if (set(payload) != {"contexts", "provider", "model", "excluded"}
+            or not isinstance(payload["contexts"], list) or not 1 <= len(payload["contexts"]) <= 100
+            or any(not isinstance(context, dict) or context.get("role") != "verifier"
+                   or context.get("domain") != "genai" for context in payload["contexts"])
+            or not isinstance(payload["provider"], str) or not isinstance(payload["model"], str)
+            or not isinstance(payload["excluded"], list)
+            or any(not isinstance(name, str) or not name for name in payload["excluded"])):
+        abort(400, "Invalid verifier routing request.")
+    owner, _ = role_evidence_owner()
+    try:
+        return jsonify(role_selection.verifier(
+            role_review_db(), owner, payload["contexts"], payload["provider"], payload["model"],
+            payload["excluded"]))
+    except (ValueError, TypeError) as exc:
+        abort(400, str(exc))
+
+
+@app.route("/api/ai/role-captures/<identifier>", methods=["GET", "DELETE"])
+@login_required
+def api_role_capture(identifier):
+    owner, binding = role_evidence_owner()
+    item = role_review_queue.get_capture(role_review_db(), identifier, owner["id"], binding)
+    if item is None:
+        abort(404)
+    authorize_role_evidence(item["scope"])
+    if request.method == "DELETE":
+        if not role_review_queue.cancel_capture(role_review_db(), identifier, owner["id"], binding):
+            abort(409, "The evaluation is no longer running or queued.")
+        return "", 204
+    return jsonify(item)
+
+
+@app.route("/api/ai/role-evidence", methods=["GET", "POST"])
+@login_required
+def api_role_evidence():
+    if request.method == "GET":
+        scope = request.args.get("scope")
+        authorize_role_evidence(scope)
+        owner, binding = role_evidence_owner()
+        return jsonify(reviews=role_review_queue.list_reviews(role_review_db(), owner["id"], binding, scope))
+    payload = request_json_object()
+    if (set(payload) != {"scope", "evidence", "confirm_synthetic", "confirm_copilot"}
+            or payload["confirm_synthetic"] is not True or payload["confirm_copilot"] is not True):
+        abort(400, "Confirm non-sensitive synthetic evidence and potential Copilot charges.")
+    authorize_role_evidence(payload["scope"])
+    owner, binding = role_evidence_owner()
+    try:
+        committee = importlib.import_module("integrations.genai-stress-testing.cliosight.role_committee")
+        committee._validate(payload["evidence"])
+        if any(case["reviewed_by"] != "pending" for case in payload["evidence"]["cases"]):
+            raise ValueError("New evidence must not claim an existing review.")
+        evidence_fingerprint = committee.fingerprint(payload["evidence"])
+        identifier = role_review_queue.submit(
+            role_review_db(), owner["id"], binding, payload["scope"], payload["evidence"], evidence_fingerprint)
+    except (ValueError, TypeError) as exc:
+        abort(400, str(exc))
+    return jsonify(role_review_queue.get(role_review_db(), identifier, owner["id"], binding)), 201
+
+
+@app.route("/api/ai/role-evidence/<identifier>", methods=["GET", "DELETE"])
+@login_required
+def api_get_role_evidence(identifier):
+    owner, binding = role_evidence_owner()
+    item = role_review_queue.get(role_review_db(), identifier, owner["id"], binding)
+    if item is None:
+        abort(404)
+    authorize_role_evidence(item["scope"])
+    if request.method == "DELETE":
+        with role_review_db():
+            role_review_db().execute(
+                "DELETE FROM role_evaluation_captures WHERE evidence_id=? AND owner_id=? AND owner_binding=?",
+                (identifier, owner["id"], binding))
+            role_review_db().execute(
+                "DELETE FROM role_evidence_reviews WHERE id=? AND owner_id=? AND owner_binding=?",
+                (identifier, owner["id"], binding))
+        return "", 204
+    return jsonify(item)
+
+
+@app.post("/api/ai/role-evidence/<identifier>/review")
+@login_required
+def api_review_role_evidence(identifier):
+    owner, binding = role_evidence_owner()
+    item = role_review_queue.get(role_review_db(), identifier, owner["id"], binding)
+    if item is None:
+        abort(404)
+    authorize_role_evidence(item["scope"])
+    payload = request_json_object()
+    if (set(payload) != {"approved", "fingerprint", "confirmed"}
+            or type(payload["approved"]) is not bool or payload["confirmed"] is not True
+            or not isinstance(payload["fingerprint"], str)):
+        abort(400, "Confirm your decision on the displayed evidence.")
+    try:
+        role_review_queue.owner_decide(role_review_db(), identifier, owner["id"], binding, owner["username"],
+                                       payload["fingerprint"], payload["approved"])
+    except ValueError as exc:
+        abort(409, str(exc))
+    return jsonify(role_review_queue.get(role_review_db(), identifier, owner["id"], binding))
 
 
 def automation_config_record(item):
@@ -2365,6 +2699,78 @@ def api_automation_runs():
     return jsonify(runs=[events.run_record(item) for item in items])
 
 
+@app.get("/api/automation/genai-reporting")
+@login_required
+def api_genai_reporting():
+    if (app.config.get("A2A_REPORT_OWNER_ID") != session["user_id"]
+            or not app.config.get("A2A_REPORTING_DATABASE")):
+        abort(403, "GenAI reporting must be configured for this workflow's account.")
+    base = os.environ.get("CLIOSIGHT_A2A_PUBLIC_BASE_URL", "").rstrip("/")
+    if not base:
+        abort(503, "The A2A public base URL is not configured.")
+    if base != request.url_root.rstrip("/"):
+        abort(409, "Workflow server and A2A reporting origin must match.")
+    return jsonify(agent_card_url=base + "/.well-known/agent-card.json")
+
+
+@app.post("/api/automation/runs/<int:run_id>/genai-approve")
+@login_required
+def api_approve_genai_cases(run_id):
+    payload = request_json_object()
+    if (set(payload) != {"step", "fingerprint", "confirmed"}
+            or payload["confirmed"] is not True):
+        abort(400, "Confirm that you reviewed all required languages and tests.")
+    with db():
+        db().execute("BEGIN IMMEDIATE")
+        run = owned_automation_run(run_id)
+        if run["status"] != "queued" or run["control_action"] != "pause":
+            abort(409, "Only a paused workflow can accept a case approval.")
+        steps = json.loads(run["steps_json"] or "[]")
+        match = next((step for step in steps if step["code"] == payload["step"]), None)
+        review = (match.get("output") or {}).get("genai", {}) if match else {}
+        if (review.get("status") != "pending_review"
+                or review.get("fingerprint") != payload["fingerprint"]):
+            abort(409, "Cases changed or no human review is pending. Refresh run details.")
+        review["approved_fingerprint"] = review["fingerprint"]
+        review["approved_by"] = session["username"]
+        review["approved_at"] = events.stamp(events.utc_now())
+        db().execute("UPDATE automation_runs SET steps_json=? WHERE id=?",
+                     (json.dumps(steps, sort_keys=True), run_id))
+    return jsonify(events.run_record(owned_automation_run(run_id), detail=True))
+
+
+@app.post("/api/automation/runs/<int:run_id>/genai-review-answers")
+@login_required
+def api_review_genai_answers(run_id):
+    payload = request_json_object()
+    if (set(payload) != {"step", "fingerprint", "decisions", "confirmed"}
+            or payload["confirmed"] is not True or not isinstance(payload["decisions"], dict)
+            or any(type(value) is not bool for value in payload["decisions"].values())):
+        abort(400, "Confirm and provide a decision for every disputed answer.")
+    with db():
+        db().execute("BEGIN IMMEDIATE")
+        run = owned_automation_run(run_id)
+        if run["status"] != "queued" or run["control_action"] != "pause":
+            abort(409, "Only a paused workflow can accept answer reviews.")
+        steps = json.loads(run["steps_json"] or "[]")
+        match = next((step for step in steps if step["code"] == payload["step"]), None)
+        review = (match.get("output") or {}).get("genai", {}) if match else {}
+        answers = review.get("answers")
+        if (review.get("status") != "pending_answer_review"
+                or review.get("fingerprint") != payload["fingerprint"]
+                or not isinstance(answers, list)
+                or set(payload["decisions"]) != {str(answer["index"]) for answer in answers}
+                or review.get("answer_review")):
+            abort(409, "Answers changed or no answer review is pending. Refresh run details.")
+        review["answer_review"] = {
+            "fingerprint": review["fingerprint"], "decisions": payload["decisions"],
+            "reviewed_by": session["username"], "reviewed_at": events.stamp(events.utc_now()),
+        }
+        db().execute("UPDATE automation_runs SET steps_json=? WHERE id=?",
+                     (json.dumps(steps, sort_keys=True), run_id))
+    return jsonify(events.run_record(owned_automation_run(run_id), detail=True))
+
+
 @app.get("/api/automation/runs/<int:run_id>")
 @login_required
 def api_read_automation_run(run_id):
@@ -2531,6 +2937,19 @@ def api_read_automation_event_archive(archive_id):
     ).fetchall()
     return jsonify(archive=archive, events=[archived_event_record(item) for item in items[:limit]],
                    next_before=items[limit - 1]["id"] if len(items) > limit else None)
+
+
+@app.delete("/api/automation/event-archives/<archive_id>")
+@login_required
+def api_delete_automation_event_archive(archive_id):
+    with db():
+        db().execute("BEGIN IMMEDIATE")
+        owned_event_archive(archive_id)
+        db().execute(
+            "DELETE FROM automation_events WHERE owner_id=? AND archive_id=?",
+            (session["user_id"], archive_id),
+        )
+    return "", 204
 
 
 @app.get("/api/automation/event-archives/<archive_id>/download")
@@ -3510,6 +3929,14 @@ def configure_a2a_reporting():
 
 
 configure_a2a_reporting()
+
+genai_owner = os.environ.get("CLIOSIGHT_GENAI_UI_OWNER_ID")
+if genai_owner is not None:
+    if not genai_owner.isascii() or not genai_owner.isdecimal() or int(genai_owner) < 1:
+        raise RuntimeError("CLIOSIGHT_GENAI_UI_OWNER_ID must be a positive integer.")
+    app.config["GENAI_UI_OWNER_ID"] = int(genai_owner)
+else:
+    app.config["GENAI_UI_OWNER_ID"] = app.config.get("A2A_REPORT_OWNER_ID")
 
 
 if __name__ == "__main__":

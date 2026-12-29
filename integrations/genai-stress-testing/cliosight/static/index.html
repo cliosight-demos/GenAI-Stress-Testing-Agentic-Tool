@@ -7,30 +7,37 @@
   <style>
     :root {
       color-scheme: light;
-      --ink: #171717;
-      --muted: #4b4b4b;
-      --line: #444;
+      --ink: #101725;
+      --muted: #303b4b;
+      --line: #000;
       --surface: #fff;
-      --soft: #fafafa;
+      --soft: #f4f7fa;
       --lime: #d9ff43;
+      --focus: #171717;
+      --link: #075e62;
       --danger: #a51d2d;
       --success: #176b3a;
       --button-text: #fff;
       --warning: #334c70;
       --hover-ink: #171717;
+      --page-gutter: clamp(20px, 4vw, 48px);
       --mono: "Roboto Mono", ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace;
+      --select-arrow: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath d='m3 6 5 5 5-5' fill='none' stroke='%23171717' stroke-width='2.5' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
     }
     :root[data-theme="dark"] {
       color-scheme: dark;
       --ink: #f3f4f6;
       --muted: #c1c7d0;
-      --line: #687385;
+      --line: #fff;
       --surface: #111827;
       --soft: #1f2937;
+      --focus: #f3f3f3;
+      --link: #39f5da;
       --danger: #ff9aa5;
       --success: #83d9a5;
       --button-text: #111827;
       --warning: #bfd2ff;
+      --select-arrow: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath d='m3 6 5 5 5-5' fill='none' stroke='%23f3f4f6' stroke-width='2.5' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
     }
     * { box-sizing: border-box; }
     body {
@@ -39,8 +46,10 @@
       color: var(--ink);
       background: var(--surface);
       font: 16px/1.8 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+      font-weight: 500;
     }
-    :is(a, button, summary, input, select, textarea):focus-visible { outline: 2px solid currentColor; outline-offset: 4px; }
+    :is(a, button, summary, input, select, textarea):focus-visible { outline: 2px solid var(--focus); outline-offset: 4px; }
+    a { color: var(--link); }
     header {
       position: sticky;
       top: 0;
@@ -49,12 +58,13 @@
       align-items: center;
       min-height: 72px;
       gap: 16px;
-      padding: 12px clamp(20px, 4vw, 48px);
+      padding: 12px max(var(--page-gutter), calc((100% - 1280px) / 2 + var(--page-gutter)));
       border-bottom: 1px solid var(--line);
       background: var(--surface);
     }
-    .brand { display: inline-flex; align-items: center; gap: 10px; color: var(--ink); font-size: 22px; font-weight: 720; letter-spacing: -.8px; text-decoration: none; }
-    .brand-mark { display: grid; place-items: center; width: 30px; height: 30px; border-radius: 6px; background: var(--ink); color: var(--surface); font: 28px/1 var(--mono); }
+    .brand { display: inline-flex; align-items: center; gap: 10px; color: var(--ink); font: 720 22px/1.7 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; letter-spacing: -.8px; text-decoration: none; }
+    .brand strong { font-weight: 720; text-transform: lowercase; }
+    .brand-mark { display: grid; place-items: center; width: 30px; height: 30px; border: 1px solid var(--line); border-radius: 6px; background: var(--lime); color: #101725; font: 28px/1 ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace; }
     .header-actions { display: flex; align-items: center; justify-content: flex-end; flex-wrap: wrap; gap: 10px; margin-left: auto; }
     .button-link {
       display: inline-flex;
@@ -62,19 +72,21 @@
       justify-content: center;
       min-height: 46px;
       padding: 9px 17px;
-      border: 1px solid var(--ink);
+      border: 1px solid var(--line);
       border-radius: 5px;
       background: var(--ink);
       color: var(--button-text);
-      font-weight: 600;
+      font-weight: 650;
       line-height: 1.6;
       text-decoration: none;
       transition: background .15s, color .15s;
     }
     .button-link:hover { background: var(--lime); color: var(--hover-ink); }
-    .page-intro, .models, .toolbar, .target-wrap, .layout { width: min(1120px, calc(100% - 2rem)); margin-right: auto; margin-left: auto; }
+    .button-link.secondary { border-color: var(--line); background: var(--surface); color: var(--ink); }
+    .button-link.secondary:hover { border-color: var(--line); background: var(--lime); color: var(--hover-ink); }
+    .page-intro, .models, .toolbar, .target-wrap, .layout { width: min(calc(1280px - 2 * var(--page-gutter)), calc(100% - 2 * var(--page-gutter))); margin-right: auto; margin-left: auto; }
     .page-intro { padding: 38px 0 30px; border-bottom: 1px solid var(--line); }
-    .kicker { margin: 0 0 16px; color: var(--ink); font: 14px/1.7 var(--mono); letter-spacing: .035em; text-transform: uppercase; }
+    .kicker { display: inline-flex; align-items: center; justify-content: center; max-width: 100%; margin: 0 0 12px; padding: 6px 12px; border-radius: 5px; background: var(--lime); color: #101725; font: 600 14px/1.7 ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace; letter-spacing: .035em; text-align: center; text-transform: uppercase; }
     h1, h2, h3 { color: var(--ink); font-weight: 650; letter-spacing: -.035em; line-height: 1.2; }
     h1 { margin: 0 0 20px; font-size: clamp(42px, 5vw, 72px); letter-spacing: -.06em; }
     .lede { max-width: 660px; margin: 0; color: var(--muted); font-size: 18px; line-height: 1.8; }
@@ -97,6 +109,14 @@
       line-height: 1.6;
     }
     select, input { height: 46px; }
+    select:not([multiple]) {
+      appearance: none;
+      padding-right: 40px;
+      background-image: var(--select-arrow);
+      background-position: right 12px center;
+      background-repeat: no-repeat;
+      background-size: 16px;
+    }
     textarea { min-height: 12rem; resize: vertical; }
     .row { display: grid; grid-template-columns: 1fr 1.4fr; gap: 12px; }
     .hint { min-height: 1.4rem; margin: 8px 0 0; color: var(--muted); font-size: 14px; }
@@ -109,36 +129,45 @@
       justify-content: center;
       min-height: 46px;
       padding: 9px 17px;
-      border: 1px solid var(--ink);
+      border: 1px solid var(--line);
       border-radius: 5px;
       background: var(--ink);
       color: var(--button-text);
-      font-weight: 600;
+      font-weight: 650;
       line-height: 1.6;
       cursor: pointer;
       transition: background .15s, color .15s;
     }
     button:hover { background: var(--lime); color: var(--hover-ink); }
     button.secondary { border-color: var(--line); background: var(--surface); color: var(--ink); }
-    button.secondary:hover { border-color: var(--ink); background: var(--lime); }
+    button.secondary:hover { border-color: var(--line); background: var(--lime); color: var(--hover-ink); }
     button:disabled { opacity: 0.55; cursor: wait; }
     .layout { display: grid; grid-template-columns: minmax(0, 1.5fr) minmax(280px, .8fr); gap: 26px; margin-bottom: 2rem; }
     .panel { padding: 22px; }
     .layout .toolbar { width: 100%; margin-right: 0; margin-left: 0; }
-    .steps { display: flex; justify-content: flex-end; flex-wrap: wrap; gap: 8px; margin-bottom: 20px; }
-    .steps button[aria-selected="true"] { border-color: var(--ink); background: var(--ink); color: var(--button-text); }
-    .steps button[aria-selected="true"]:hover { background: var(--lime); color: var(--hover-ink); }
+    .steps { display: flex; justify-content: flex-start; flex-wrap: wrap; gap: 8px; margin-bottom: 12px; }
+    .steps button[aria-pressed="true"] { border-color: var(--line); background: var(--lime); color: #101725; }
+    .steps button[aria-pressed="true"]:hover { background: var(--lime); color: var(--hover-ink); }
+    .step-guidance { margin: 0 0 20px; color: var(--muted); font-size: 14px; }
+    .activity-controls { display: flex; align-items: center; flex-wrap: wrap; gap: 12px; margin-bottom: 12px; }
+    .activity-state { max-width: 100%; margin: 0 0 0 auto; padding: 3px 10px; border: 1px solid var(--line); border-radius: 5px; font-size: 14px; font-weight: 650; overflow-wrap: anywhere; }
+    .activity-state[data-state="failed"] { color: var(--danger); }
+    .activity-state[data-state="running"], .activity-state[data-state="completed"] { color: var(--success); }
+    .advanced { margin: 14px 0; padding: 12px; border: 1px solid var(--line); border-radius: 6px; }
+    .advanced > summary { cursor: pointer; font-weight: 600; }
     .target-wrap { margin-top: 26px; margin-bottom: 20px; color: var(--muted); font-size: 14px; }
+    .target-wrap :is(select, input) { font-size: 16px; }
     .item, .result { padding: 14px 0; border-top: 1px solid var(--line); }
     .item h3 { margin: 0; font-size: 18px; }
     .meta { color: var(--muted); font-size: 14px; }
     .pass, .fail { font-weight: 650; }
     .fail { color: var(--danger); }
     ul { margin: 8px 0 0; padding-left: 24px; }
+    li, dt, dd { font-size: 1rem; }
     pre, .markdown {
       white-space: pre-wrap;
       word-break: break-word;
-      font: 14px/1.85 var(--mono);
+      font: 500 14px/1.85 var(--mono);
     }
     pre {
       max-width: 100%;
@@ -158,7 +187,13 @@
     .status { order: -1; margin-right: auto; color: var(--muted); font-size: 14px; }
     .check { display: flex; align-items: flex-start; gap: 8px; font-size: 14px; }
     .check input { width: 17px; height: 17px; margin: 4px 0 0; accent-color: var(--ink); }
+    .language-row { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin: 8px 0; }
+    .language-row select { width: auto; max-width: 100%; margin-left: auto; font-size: 14px; }
+    .language-row select[hidden] { display: none; }
     .hidden { display: none; }
+    @media (forced-colors: active) {
+      select:not([multiple]) { appearance: auto; background-image: none; }
+    }
     @media (max-width: 800px) {
       .models, .layout, .row { grid-template-columns: 1fr; }
       .models, .layout { gap: 16px; }
@@ -166,7 +201,14 @@
       .page-intro { padding-block: 30px 24px; }
       .card, .panel, aside { padding: 18px; }
     }
+    @media (max-width: 650px) { .brand { font-size: 21px; } }
+    @media (max-width: 500px) {
+      .brand { gap: 5px; font-size: 18px; }
+      .brand-mark { width: 25px; height: 25px; font-size: 23px; }
+    }
     @media (max-width: 520px) {
+      header { flex-wrap: wrap; }
+      .header-actions { width: 100%; margin-left: 0; justify-content: flex-start; }
       .toolbar { align-items: center; }
       .toolbar button { flex: 0 1 auto; }
       .status { width: 100%; margin-right: 0; }
@@ -179,10 +221,12 @@
 </head>
 <body>
   <header>
-    <a class="brand" href="/" aria-label="Cliosight home"><span class="brand-mark" aria-hidden="true">+</span>cliosight</a>
+    <a class="brand" href="http://127.0.0.1:5000/#" aria-label="Cliosight home"><span class="brand-mark" aria-hidden="true">+</span><strong>cliosight</strong></a>
     <div class="header-actions">
       <button id="theme-toggle" class="secondary" type="button" aria-pressed="false">Switch to dark mode</button>
-      <a class="button-link" href="/python-sdk">Open Python SDK docs</a>
+      <a class="button-link secondary" href="http://127.0.0.1:5000/#">Cliosight home</a>
+      <a class="button-link secondary" href="/baseline">Create baseline</a>
+      <a class="button-link" href="/python-sdk">Python SDK Docs</a>
     </div>
   </header>
   <section class="page-intro">
@@ -199,6 +243,12 @@
     <p class="meta">Changing levels loads recommended models. Easy uses local models; Medium and Hard use Copilot. Copilot preflight is required for new cases at every level and can use credits. Previously generated cases do not change.</p>
     <button id="recommended" class="secondary" type="button">Use recommended models</button>
     <p id="level-status" class="hint" role="status"></p>
+    <label class="check"><input id="adaptive-routing" type="checkbox" disabled> Enable adaptive routing</label>
+    <p class="meta">For new web test runs, the local answer verifier may change only when matching
+      app-captured evidence has been approved. The target does not change. Other roles, Copilot models,
+      baseline creation and workflow pipelines are not routed.
+      <a href="http://127.0.0.1:5000/#role-evidence">Capture and review evidence in Cliosight</a>.</p>
+    <p id="adaptive-routing-status" class="hint" role="status"></p>
   </section>
 
   <section class="models">
@@ -252,6 +302,8 @@
         </div>
       </div>
       <p id="verifier-hint" class="hint"></p>
+      <details class="advanced">
+      <summary>Optional dispute audit</summary>
       <label for="dispute-choice">Dispute audit</label>
       <select id="dispute-choice"></select>
       <div id="dispute-custom" class="row hidden">
@@ -265,6 +317,7 @@
         </div>
       </div>
       <p id="dispute-hint" class="hint"></p>
+      </details>
     </article>
   </section>
 
@@ -294,14 +347,17 @@
 
   <div class="layout">
     <main class="panel">
-      <div class="steps" role="tablist">
-        <button type="button" data-step="generate" aria-selected="true">1 Generate</button>
-        <button type="button" data-step="review" aria-selected="false">2 Review</button>
-        <button type="button" data-step="run" aria-selected="false">3 Run</button>
-        <button type="button" data-step="report" aria-selected="false">4 Report</button>
-      </div>
+      <nav class="steps" aria-label="Testing workflow">
+        <button type="button" data-step="generate" aria-pressed="true">1 Generate</button>
+        <button type="button" data-step="review" aria-pressed="false">2 Review</button>
+        <button type="button" data-step="run" aria-pressed="false">3 Run</button>
+        <button type="button" data-step="report" aria-pressed="false">4 Report</button>
+      </nav>
+      <p class="step-guidance" id="step-guidance">Step 1 of 4 · Prepare a rule and generate cases.</p>
       <fieldset><legend>Languages for generation, review and runs</legend><div id="run-languages"></div></fieldset>
       <p class="meta">English and Hindi are selected for initial evaluation. Other languages remain available but have not yet been assessed to the same standard.</p>
+      <p class="meta">Choose the required review beside each selected language. Policies are saved per difficulty on this GenAI server and enforced for runs and reruns; they do not perform a review. Reruns also use saved policies for failed languages not currently selected. The agent loop and reference benchmark have separate review rules.</p>
+      <p id="language-review-status" class="meta" role="status"></p>
 
       <section id="step-generate">
         <h2>Generate tests</h2>
@@ -322,15 +378,18 @@
       <section id="step-review" class="hidden">
         <h2>Review</h2>
         <p class="meta">Compare each selected language with the source rule and expected results. AI review is not native-speaker verification. Approve selected languages only after reviewing their translations and shared tests.</p>
-        <div id="items"></div>
         <div class="toolbar"><button id="approve" type="button">Human approve selected languages</button><button id="ai-review" type="button">AI review selected languages</button></div>
         <p class="meta">AI review sends the rule, cases and selected prompts to Claude Opus 5.5 through Copilot, consuming credits. AI approval is not human approval or proof of correctness.</p>
+        <div id="items"></div>
       </section>
 
       <section id="step-run" class="hidden">
         <h2>Run harness</h2>
         <p class="meta">Sends reviewed items to the target. Baseline answers receive the source rule unless blind mode is selected. The verifier model checks answers; code is executed, not judged by a model.</p>
         <p class="meta">Easy uses local model roles; Medium and Hard use Copilot. Generating new cases at any level still requires Copilot preflight.</p>
+        <p class="meta">Human and AI policies require current language-specific approvals; older unscoped approvals work only with Human or AI.</p>
+        <details class="advanced">
+        <summary>Advanced run settings</summary>
         <label class="check"><input id="blind-answers" type="checkbox"> Blind answer baseline (omit the source rule)</label>
         <div class="row">
           <div>
@@ -342,6 +401,8 @@
             <input id="seed" type="number" step="1" value="0">
           </div>
         </div>
+        <p class="meta">Temperature adjusts randomness and seed helps repeatability for Ollama. Copilot controls its own sampling and ignores these settings; results may still vary.</p>
+        </details>
         <div class="toolbar">
           <button id="run" type="button">Run</button>
           <button id="fix" class="secondary" type="button">Re-run failures with source rule</button>
@@ -354,8 +415,8 @@
           <p><a href="/python-sdk">Python SDK documentation and final scoreboard notebook</a></p>
           <p class="meta">Install the SDK from the integration directory with <code>python -m pip install -r requirements.txt</code>. In Jupyter, use <code>from cliosight.sdk import load_items, run, save_run, compare_runs</code>. See the integration README and the GenAI run-analysis notebook for a reviewed English/Hindi baseline, prompt-only retest and optional Cliosight reporting. Model calls and reporting may share the rule and responses with the configured provider or receiver.</p>
         </details>
-        <div class="item">
-          <h3>Late-fee reference benchmark</h3>
+        <details class="advanced">
+          <summary>Late-fee reference benchmark</summary>
           <p class="meta">Runs reviewed code tasks against 29 illustrative reference cases, separately from the normal run. One target call per selected language; an external target may receive the prompts. No answer verifier is called.</p>
           <fieldset>
             <legend>Languages</legend>
@@ -368,7 +429,7 @@
           <div class="toolbar"><button id="run-reference" type="button">Run reference benchmark</button></div>
           <p id="reference-score" class="meta"></p>
           <div id="reference-results"></div>
-        </div>
+        </details>
       </section>
 
       <section id="step-report" class="hidden">
@@ -380,7 +441,8 @@
         <p class="meta">Send completed run details, including source rules, test cases and model responses, to the configured local Cliosight A2A receiver. This is separate from the local report and requires a reporting token configured on the server.</p>
         <label class="check"><input id="send-confirm" type="checkbox"> I want to send these detailed records to the local Cliosight receiver</label>
         <div class="toolbar"><button id="send-report" type="button">Send detailed report to Cliosight</button></div>
-        <h3>Resumable agent loop</h3>
+        <details class="advanced">
+        <summary>Resumable agent loop</summary>
         <p class="meta">Uses the selected languages. Candidate review pauses the loop; AI review is optional and is not human approval. Copilot roles send data to GitHub and consume credits. Re-select the opt-in on resume.</p>
         <label class="check"><input id="loop-copilot" type="checkbox"> Allow Copilot cloud roles in this loop</label>
         <label class="check"><input id="loop-auto-review" type="checkbox"> Automatically AI-review the candidate and continue</label>
@@ -389,11 +451,16 @@
           <button id="agent-loop-review" type="button">AI review candidate</button>
           <button id="agent-loop-resume" type="button">Resume loop</button>
         </div>
+        </details>
         <div id="report-view" class="markdown"></div>
       </section>
     </main>
     <aside>
       <h2>Activity</h2>
+      <div class="activity-controls">
+        <button id="activity-refresh" class="secondary" type="button">Refresh activity</button>
+        <p id="activity-state" class="activity-state" data-state="idle" role="status">Idle</p>
+      </div>
       <pre id="log">Waiting.</pre>
     </aside>
   </div>
@@ -577,7 +644,7 @@
       if (selection.provider === "mock") {
         text += ". No API key. Offline stand-in, not evidence.";
       } else if (selection.provider === "copilot") {
-        text += ". Uses this machine's signed-in GitHub Copilot account; prompts are sent to GitHub.";
+        text += ". Uses this machine's signed-in GitHub Copilot account; prompts are sent to GitHub and may use credits.";
         hint.className = "hint warn";
       } else if (selection.provider !== "ollama") {
         text = "Unsupported provider: " + selection.provider + ". Select Ollama, Copilot, or mock.";
@@ -695,6 +762,9 @@
       try {
         const data = await postJSON("/api/rule-difficulty", {difficulty: select.value});
         state.config.rule_difficulty = data.difficulty;
+        state.config.review_policies = data.review_policies;
+        updateLanguagePolicies();
+        document.getElementById("language-review-status").textContent = "";
         if (data.difficulty === "easy") await loadLocalModels();
         if (levelDefaults[data.difficulty]) {
           await useRecommended();
@@ -760,8 +830,8 @@
           " · " + item.test_count + " tests · " + esc(critiqueText) + "</p><ul>" +
           (item.facts || []).map((fact) => "<li>" + esc(fact) + "</li>").join("") +
           "</ul><details><summary>Source rule</summary><pre>" + esc(item.rule_text || "(missing)") +
-          "</pre></details><h4>Language comparisons</h4><ul>" + comparisons +
-          "</ul><h4>Code tests</h4><ul>" + tests + "</ul></article>";
+          "</pre></details><details><summary>Language comparisons</summary><ul>" + comparisons +
+          "</ul></details><details><summary>Code tests</summary><ul>" + tests + "</ul></details></article>";
       }).join("");
     }
 
@@ -802,16 +872,59 @@
       for (const [id, name] of [["reference-languages", "reference-language"], ["run-languages", "run-language"]]) {
         const root = document.getElementById(id);
         for (const [lang, label] of Object.entries(state.config.languages)) {
-        const row = document.createElement("label");
-        row.className = "check";
-        const input = document.createElement("input");
-        input.type = "checkbox";
-        input.name = name;
-        input.value = lang;
-        input.checked = lang === "en" || lang === "hi";
-        row.append(input, document.createTextNode(label));
-        root.appendChild(row);
+          const row = document.createElement("div");
+          row.className = "language-row";
+          const check = document.createElement("label");
+          check.className = "check";
+          const input = document.createElement("input");
+          input.type = "checkbox";
+          input.name = name;
+          input.value = lang;
+          input.checked = lang === "en" || lang === "hi";
+          check.append(input, document.createTextNode(label));
+          row.appendChild(check);
+          if (id === "run-languages") {
+            const select = document.createElement("select");
+            select.name = "language-review-policy";
+            select.dataset.language = lang;
+            select.setAttribute("aria-label", label + " review requirement");
+            for (const [value, text] of [["either", "Human or AI"], ["human", "Human"], ["ai", "AI"]]) {
+              select.add(new Option(text, value));
+            }
+            select.value = state.config.review_policies[lang];
+            select.hidden = !input.checked;
+            input.addEventListener("change", () => { select.hidden = !input.checked; });
+            select.addEventListener("change", saveLanguagePolicies);
+            row.appendChild(select);
+          }
+          root.appendChild(row);
         }
+      }
+    }
+
+    function updateLanguagePolicies() {
+      document.querySelectorAll('select[name="language-review-policy"]').forEach((select) => {
+        select.value = state.config.review_policies[select.dataset.language];
+      });
+    }
+
+    async function saveLanguagePolicies() {
+      const status = document.getElementById("language-review-status");
+      const policies = Object.fromEntries([...document.querySelectorAll('select[name="language-review-policy"]')]
+        .map((select) => [select.dataset.language, select.value]));
+      setBusy(true);
+      status.textContent = "Saving review requirements…";
+      try {
+        const data = await postJSON("/api/review-policies", {
+          difficulty: state.config.rule_difficulty, review_policies: policies
+        });
+        state.config.review_policies = data.review_policies;
+        status.textContent = "Review requirements saved for this difficulty.";
+      } catch (error) {
+        updateLanguagePolicies();
+        status.textContent = "Review requirements were not saved: " + error.message;
+      } finally {
+        setBusy(false);
       }
     }
 
@@ -860,21 +973,49 @@
         document.getElementById(id).disabled = busy;
       });
       ["rule-difficulty", "rule-select"].forEach((id) => { document.getElementById(id).disabled = busy; });
+      document.querySelectorAll('select[name="language-review-policy"]').forEach((select) => { select.disabled = busy; });
       ["rule-text", "rule-save"].forEach((id) => { document.getElementById(id).disabled = busy || !state.rule; });
     }
 
-    async function poll() {
-      const job = await getJSON("/api/job");
+    let pollTimer = null;
+    let pollPending = false;
+    function showJob(job) {
+      const badge = document.getElementById("activity-state");
+      badge.dataset.state = job.running ? "running" : job.error ? "failed" : job.action ? "completed" : "idle";
+      badge.textContent = job.running ? "Running: " + job.action : job.error ? "Failed: " + job.action :
+        job.action ? "Completed: " + job.action : "Idle";
       document.getElementById("log").textContent = (job.log || (job.running ? "Running…" : "Waiting.")) + (job.error ? "\n" + job.error : "");
-      if (job.running) {
-        setTimeout(poll, 800);
-        return;
+    }
+
+    async function poll() {
+      if (pollPending) return;
+      if (pollTimer) clearTimeout(pollTimer);
+      pollTimer = null;
+      pollPending = true;
+      setBusy(true);
+      try {
+        const job = await getJSON("/api/job");
+        showJob(job);
+        if (job.running) {
+          setBusy(true);
+          pollTimer = setTimeout(poll, 1500);
+          return;
+        }
+        state.config = await getJSON("/api/meta");
+        updateLanguagePolicies();
+        renderRules();
+        if (!ruleDirty()) await loadRule();
+        await refreshPanels();
+        setBusy(false);
+      } catch (error) {
+        const badge = document.getElementById("activity-state");
+        badge.dataset.state = "failed";
+        badge.textContent = "Status unavailable";
+        document.getElementById("log").textContent = "Could not refresh activity: " + error.message;
+        setBusy(true);
+      } finally {
+        pollPending = false;
       }
-      setBusy(false);
-      state.config = await getJSON("/api/meta");
-      renderRules();
-      if (!ruleDirty()) await loadRule();
-      await refreshPanels();
     }
 
     async function start(action) {
@@ -898,6 +1039,10 @@
       if (["agent-loop", "agent-loop-resume"].includes(action)) extra.allow_copilot = document.getElementById("loop-copilot").checked;
       if (action === "agent-loop") extra.auto_review = document.getElementById("loop-auto-review").checked;
       if (action === "run") extra.blind_answers = document.getElementById("blind-answers").checked;
+      if (["run", "fix"].includes(action)) {
+        extra.review_policies = state.config.review_policies;
+        extra.require_saved_review_policies = true;
+      }
       if (action === "send-report") extra.confirm_details = document.getElementById("send-confirm").checked;
       if (action === "run-reference") {
         extra.languages = [...document.querySelectorAll('input[name="reference-language"]:checked')].map((input) => input.value);
@@ -908,6 +1053,8 @@
         }
       }
       setBusy(true);
+      document.getElementById("activity-state").dataset.state = "running";
+      document.getElementById("activity-state").textContent = "Starting: " + action;
       document.getElementById("save-status").textContent = "";
       try {
         if (["generate", "run", "run-reference", "fix", "agent-run", "agent-loop", "agent-loop-resume"].includes(action)) {
@@ -930,8 +1077,10 @@
         if (action === "run-reference") document.getElementById("reference-confirm").checked = false;
         poll();
       } catch (error) {
-        setBusy(false);
-        document.getElementById("log").textContent = error.message;
+        setBusy(true);
+        document.getElementById("activity-state").dataset.state = "failed";
+        document.getElementById("activity-state").textContent = "Request not confirmed";
+        document.getElementById("log").textContent = error.message + "\nRefresh activity before trying again.";
       }
     }
 
@@ -973,12 +1122,19 @@
     }
 
     function show(step) {
+      const guidance = {
+        generate: "Step 1 of 4 · Prepare a rule and generate cases.",
+        review: "Step 2 of 4 · Inspect cases and record the required approvals.",
+        run: "Step 3 of 4 · Run the selected target on reviewed cases.",
+        report: "Step 4 of 4 · Inspect or explicitly send completed results."
+      };
       ["generate", "review", "run", "report"].forEach((name) => {
         document.getElementById("step-" + name).classList.toggle("hidden", name !== step);
       });
       document.querySelectorAll(".steps button").forEach((button) => {
-        button.setAttribute("aria-selected", button.dataset.step === step ? "true" : "false");
+        button.setAttribute("aria-pressed", button.dataset.step === step ? "true" : "false");
       });
+      document.getElementById("step-guidance").textContent = guidance[step];
     }
 
     function useMocks() {
@@ -1010,11 +1166,32 @@
       renderReferenceLanguages();
       await refreshPanels();
       const job = await getJSON("/api/job");
+      showJob(job);
       if (job.running) {
         setBusy(true);
         poll();
       }
     }
+
+    const adaptiveRouting = document.getElementById("adaptive-routing");
+    const adaptiveRoutingStatus = document.getElementById("adaptive-routing-status");
+    getJSON("/api/routing").then((setting) => {
+      adaptiveRouting.checked = setting.enabled;
+      adaptiveRouting.disabled = false;
+    }).catch((error) => { adaptiveRoutingStatus.textContent = error.message; });
+    adaptiveRouting.addEventListener("change", async () => {
+      const enabled = adaptiveRouting.checked;
+      adaptiveRouting.disabled = true;
+      try {
+        await postJSON("/api/routing", { enabled });
+        adaptiveRoutingStatus.textContent = `Routing ${enabled ? "enabled" : "disabled"} for new work.`;
+      } catch (error) {
+        adaptiveRouting.checked = !enabled;
+        adaptiveRoutingStatus.textContent = error.message;
+      } finally {
+        adaptiveRouting.disabled = false;
+      }
+    });
 
     ["adversary", "critic", "verifier", "dispute", "target"].forEach((role) => {
       document.getElementById(role + "-choice").addEventListener("change", () => {
@@ -1051,6 +1228,7 @@
     document.getElementById("fix").addEventListener("click", () => start("fix"));
     document.getElementById("send-report").addEventListener("click", () => start("send-report"));
     document.getElementById("report").addEventListener("click", () => start("report"));
+    document.getElementById("activity-refresh").addEventListener("click", poll);
     document.getElementById("agent").addEventListener("click", () => start("agent-run"));
     ["agent-loop", "agent-loop-review", "agent-loop-resume"].forEach((id) => {
       document.getElementById(id).addEventListener("click", () => start(id));

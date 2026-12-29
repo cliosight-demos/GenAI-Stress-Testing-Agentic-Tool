@@ -17,7 +17,7 @@ CASES = (
 )
 
 
-def run(model, directory):
+def run(model, directory, review_policy="either"):
     directory = Path(directory)
     cases = Path(__file__).resolve().parent.parent / "runs" / "daily-easy"
     rule = (Path(__file__).resolve().parent.parent / "rules" / "presets" / "easy_fee.md").read_text(
@@ -29,7 +29,8 @@ def run(model, directory):
         if not path.is_file():
             raise ValueError(f"{language} case is missing; review it before running")
         items = sdk.load_items(str(path))
-        if len(items) != 1 or items[0]["rule_text"] != rule or not adversary.reviewed_for(items[0], [language]):
+        if (len(items) != 1 or items[0]["rule_text"] != rule
+                or not adversary.reviewed_for(items[0], [language], review_policy)):
             raise ValueError(f"{language} case is missing, changed, or not reviewed")
         items[0]["rule_difficulty"] = "easy"
         plans.append((language, items))
@@ -59,7 +60,7 @@ def run(model, directory):
             isinstance(human_approvals, dict) and language in human_approvals
             and human_approvals[language] == adversary.review_fingerprint(item, language)
         )
-        reviewer = "human" if human else item["ai_reviewed_languages"][language]["reviewer"]
+        reviewer = "human" if human and review_policy != "ai" else item["ai_reviewed_languages"][language]["reviewer"]
         for kind in ("answer", "code"):
             record = by_kind.get(kind)
             infrastructure_error = (
@@ -93,10 +94,11 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--model", required=True)
     parser.add_argument("--directory", required=True)
+    parser.add_argument("--review-policy", choices=adversary.REVIEW_POLICIES, default="either")
     args = parser.parse_args()
     directory = Path(args.directory)
     llm.PROVIDERS.pop("copilot", None)
-    rows = run(args.model, directory)
+    rows = run(args.model, directory, args.review_policy)
     output = directory / "responses.json"
     with output.open("x", encoding="utf-8") as stream:
         json.dump(rows, stream, ensure_ascii=False, indent=2, allow_nan=False)

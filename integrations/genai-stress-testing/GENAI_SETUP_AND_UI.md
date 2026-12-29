@@ -1,0 +1,280 @@
+# GenAI setup and web UI
+
+[Back to the guide index](GUIDE.md).
+
+## Setup (Python 3.11+; stdlib for local providers)
+
+Install Ollama and make the required local models available before running.
+The optional Phi-4 dispute audit is off by default. No API key is required for
+the default local lineup, but generation still requires the authenticated
+Copilot CLI and its cloud preflight. Sarvam 30B may be slow or
+memory-intensive on a 32 GB laptop; Nemotron is an alternative drafter, not a
+proven equivalent.
+
+Code verification also requires a running local Docker engine and the pinned image below.
+The verifier never downloads an image automatically and fails closed if Docker or the
+image is unavailable:
+
+```bash
+docker pull python@sha256:168d3a5d10f2152f8e8d77b6843ac82c22a846cfefeef7afdf9aa630404e82a7
+```
+
+Generated code runs in a disposable, unprivileged container without external network access or
+host bind mounts, with a read-only root filesystem and resource, time and output limits.
+The host compares the results with expected values, which are not sent to the container.
+Unexpected output, including printed text, fails verification. Docker and its host must
+be trusted; container isolation is not perfect, and arbitrary code may still manipulate
+its own reported outputs or game known tests. A passing result is not proof of safety.
+
+```bash
+ollama serve
+ollama pull frob/sarvam:30b
+ollama pull qwen3:8b
+ollama pull gemma3:4b
+ollama pull aya-expanse:8b
+ollama pull nemotron-3-nano:4b
+export ADVERSARY_PROVIDER=ollama ADVERSARY_MODEL=frob/sarvam:30b
+export CRITIC_PROVIDER=ollama CRITIC_MODEL=qwen3:8b
+export VERIFIER_PROVIDER=ollama VERIFIER_MODEL=gemma3:4b
+export DISPUTE_PROVIDER=off
+export TARGET_PROVIDER=ollama TARGET_MODEL=aya-expanse:8b
+export OLLAMA_BASE_URL=http://127.0.0.1:11434
+```
+
+## Local UI
+
+The local page lets you choose each model role, including the single target, and generate from one rule or all rules.
+
+```bash
+python3 -m cliosight.cli ui
+# optional: python3 -m cliosight.cli ui --open
+```
+
+Sign in to Cliosight at `http://127.0.0.1:5000`, then select **GenAI stress
+testing** in its header. Use **Cliosight home** in the GenAI header to return.
+The shared UI and every HTTP API request require the configured owner account;
+unauthenticated access redirects to sign-in. Start
+Cliosight and set `CLIOSIGHT_GENAI_UI_OWNER_ID` to that account's numeric ID,
+or use the configured `CLIOSIGHT_A2A_REPORT_OWNER_ID` as the default. Access
+fails closed if the owner or Cliosight service is unavailable. Use `127.0.0.1`
+for both apps; `localhost` has a different browser cookie scope.
+
+For an existing installation, look up the intended account's ID from the
+repository root, using the same `CLIOSIGHT_INSTANCE` value as the Cliosight
+process if it is customized:
+
+```bash
+python - <<'PY'
+import os
+import sqlite3
+from pathlib import Path
+
+db = Path(os.environ.get("CLIOSIGHT_INSTANCE", "instance")) / "app.sqlite3"
+with sqlite3.connect(db.resolve().as_uri() + "?mode=ro", uri=True) as con:
+    row = con.execute("SELECT id FROM users WHERE username = ?", (input("Username: "),)).fetchone()
+    if row is None:
+        raise SystemExit("Account not found.")
+    print("Owner ID:", row[0])
+PY
+```
+
+Set `CLIOSIGHT_GENAI_UI_OWNER_ID` to that ID **before starting Cliosight**.
+On a new, empty database, the first registered account has ID 1.
+
+The UI binds only to `127.0.0.1`. This local access check does not isolate
+files or CLI/SDK execution from other users of the same machine and is not
+intended for exposure to the internet. The local lineup is the default;
+environment variables may override it. The optional dispute audit defaults to off.
+The workflow navigation shows the selected step and the activity panel shows
+the current job state. Optional dispute, sampling, reference-benchmark and
+agent-loop controls are in expandable sections.
+
+### Baseline creation
+
+Select **Create baseline** in the GenAI header. This separate, manual workflow
+uses a new fictional loyalty-points rule, not existing Easy rules or cases.
+Case-set review and answer-language review are separate stages:
+
+- **Case set:** Copilot drafts English, Hindi and Hinglish prompts. GPT-6.3 Astra
+  and Claude Opus 5.5 review the cases. If they disagree, Gemini 4 Hydrogen
+  independently casts the deciding vote; if it cannot decide or fails, human
+  approval of the rule and each question/task pair is required. Two rejections
+  block freezing. The owner can explicitly use a majority AI approval instead
+  of manual case approvals. AI approval is recorded as AI, not human, and may
+  miss errors.
+- **Target answers:** Gemini 4 Hydrogen is the only AI language reviewer for
+  new baseline runs; GPT-6.3 Astra is not a second answer reviewer. An issue,
+  uncertainty or internally inconsistent review flags the answer for human
+  attention. Every answer still requires human review before reporting.
+  Previously completed runs retain their original reviewers and decisions.
+
+Editing a prompt invalidates its approval, AI case approval and both AI reviews;
+a manual review also clears any prior AI case approval. Historical frozen sets
+with only one review remain readable but require a new case set before running.
+
+Use the split and language filters to focus the review. Unsaved prompt edits
+remain in the page while filtering and must be saved or discarded before AI
+review or freezing; leaving the page warns about unsaved edits.
+
+Manually approved prompts collapse and the next pending item receives focus.
+Generation, review and answer-language advisories send the fictional material
+to Copilot and may consume credits. They require explicit confirmation.
+
+#### Baseline cases and splits
+
+The frozen pilot has 10 development and 10 held-out item counts per language.
+Each split produces 30 answer and 30 code records. Code prompts all exercise
+the same rule; the pilot does not establish broad domain or language ability.
+
+Use development results for iteration and reserve held-out results for final
+comparison. Run each model or candidate on the same frozen cases and settings.
+Both splits use the same rule and languages but different item counts. Viewing
+or using held-out results to guide changes weakens their independence; a fresh
+unseen set provides stronger final evidence.
+
+Current counts include zero and the 4-to-5 rule boundary. Broader edge-case
+coverage, including invalid and very large inputs and language ambiguities,
+remains future work: define expected behavior and review new cases separately
+without changing the frozen baseline.
+
+#### Run and stop a baseline
+
+The target must be a downloaded local Ollama model; the run records its digest
+and checks it again at completion. Code checks require the configured Docker
+sandbox. Answer checks assess the numeric result; if the language reviewer
+finds an issue, is unsure, or returns an internally inconsistent decision,
+the answer is flagged for human review and the human decision also determines
+whether it passes. Other malformed reviews still fail the run explicitly.
+
+After approving and freezing a case set, **Run selected split once** starts
+one manual run. Development is selected by default and `qwen3:8b` is selected
+if it is available locally; another downloaded model can be chosen. The run
+requires explicit Copilot consent and is not scheduled or retried automatically.
+
+Cliosight labels newly created baseline reports with **Baseline** and the
+development or held-out split; existing report labels are updated separately.
+The run button is disabled while any job is active.
+
+The status bar counts completed baseline checks as they are saved; reaching
+the total does not mean the final run validation has finished.
+**Stop baseline job** stops baseline generation, case review or a baseline run
+after its current model request or sandbox check finishes; it does not interrupt
+that operation. Completed records are retained in a stopped, unreportable run.
+
+In-flight Copilot requests may still complete or incur charges.
+
+#### Baseline results and reporting
+
+Each answer has one Copilot language assessment by Gemini 4 Hydrogen:
+30 calls per split. Review its language and rule faithfulness yourself before
+explicitly sending a completed report to Cliosight. Incomplete runs cannot be
+reported.
+
+The baseline page highlights completed runs with outstanding reviews and
+links to their results. Each answer report records human review separately from
+reviewer flags. Flags remain visible and filterable after review.
+
+Reporting sends the rule, prompts, target responses and reviews.
+
+To remove a local run, select **Delete selected run** and confirm. Completed
+runs can be deleted while another baseline run is active; other jobs and
+unfinished runs must wait. Deletion does not delete Cliosight reports,
+datasets or reporting history.
+
+No baseline run starts automatically. Testing does not fine-tune a model or
+guarantee improvement.
+
+### Saved model and review choices
+
+The page saves model choices in `runs/ui_config.json`. Older files without
+a target keep the environment/default target. Unsupported saved providers
+fail explicitly at startup; correct the indicated file before restarting.
+
+Review dropdowns appear beside selected languages. Their requirements are
+saved separately per difficulty; selecting one does not perform review.
+Dropdowns share consistent text sizing, spaced arrows and right-aligned
+language-review controls.
+
+### Interactive runs and sampling
+
+The interactive UI runs one target at a time; it is not the multi-target
+automation queue. Choices cannot change while a job runs.
+
+**Planned:** Extend the stop control to other GenAI jobs and support immediate
+interruption. Safely interrupting work requires isolated execution,
+preserving partial results and cleaning up sandbox resources. In-flight remote
+requests may still complete or incur charges. This control is not yet available.
+
+Temperature controls variation and seed helps repeatability for Ollama.
+Neither guarantees identical output. Copilot ignores both in this implementation.
+
+**Use mock pipeline models** also selects a mock target. Mandatory preflight
+still uses Copilot.
+
+At the top of the UI, **Rule difficulty** selects an editable example: easy (a
+single fee threshold), medium (two fee thresholds), or hard (quarterly deposit
+interest). Changing levels loads and saves recommended models; alternatives
+remain selectable. Easy uses the downloaded local Ollama catalog for all model
+roles, while medium and hard use Copilot. The dispute audit can also be off.
+
+Existing rules retain unrestricted Ollama, Copilot and mock choices. These
+level restrictions apply to the UI; the CLI and SDK remain separately
+configured. The saved difficulty is in `runs/ui_rule_config.json`; difficulty
+is a preset label, not a measured score or a change to the test-generation prompt.
+
+The UI recommends these models for each level. Medium and Hard let every role
+use any listed Copilot model, except that GPT-6.3 Astra is not offered as a
+target.
+
+| Level | Adversary | Critic | Verifier | Target |
+|---|---|---|---|---|
+| Easy | `qwen3.5:9b` | `qwen3:8b` | `phi4:latest` | `aya-expanse:8b` |
+| Medium | `gemini-4-neon` | `gpt-6.3-astra` | `gemini-4-hydrogen` | `claude-sonnet-5.5` |
+| Hard | `claude-sonnet-5.5` | `gpt-6.3-astra` | `gemini-4-hydrogen` | `gemini-4-carbon` |
+
+Dispute auditing is off in all three.
+
+Select one rule to edit and save its source text. Existing generated cases and
+approvals retain their original snapshots; regenerate and review cases to use
+an edit. An edit may also invalidate a matching deterministic reference.
+Generating still invokes the documented Copilot preflight at every level and
+can use credits. AI review also uses Copilot. A previously saved selection
+that does not match the current level must be changed before running.
+
+All model roles support downloaded Ollama models or GitHub Copilot; mock is an
+offline test stand-in and the optional dispute audit can be off. Direct model
+API providers and OpenAI-compatible targets are not supported, including via
+the CLI or SDK. Ollama must use a loopback HTTP endpoint and a downloaded model;
+remote Ollama models are rejected. Selecting a model does not download it.
+Copilot sends prompts to GitHub and may consume subscription credits.
+
+### GitHub Copilot setup
+
+Copilot inference uses GitHub's cloud service, so prompts and rule text are sent
+to GitHub. It requires Python 3.11+ and an eligible Copilot subscription with
+organization policy permitting the selected models. No API key is needed or
+should be pasted into the UI; the SDK uses the account signed in to the local
+Copilot CLI. Model availability depends on the account; the `Auto` choice lets
+Copilot route to an available model.
+
+Create the optional environment, install the pinned SDK, and sign in once:
+
+```bash
+"$HOME/.local/bin/python3.12" -m venv "$HOME/.local/share/venvs/cliosight-copilot"
+"$HOME/.local/share/venvs/cliosight-copilot/bin/python" -m pip install -r requirements-copilot.txt
+"$HOME/.local/bin/copilot" --no-auto-update login
+```
+
+Run the app with that same environment so the optional SDK is available:
+
+```bash
+"$HOME/.local/share/venvs/cliosight-copilot/bin/python" -m cliosight.cli ui
+```
+
+In the UI, select **GitHub Copilot Auto** for any role. `COPILOT_TIMEOUT`
+controls the request wait limit in seconds (default: 1800). The provider
+exposes no filesystem, shell, or MCP tools to the model. Copilot controls
+sampling itself; the app's temperature and seed settings are not applied. The
+SDK uses `~/.local/bin/copilot` by default; set `COPILOT_CLI_PATH` if the CLI
+is installed elsewhere. Auto-update is disabled for this SDK connection so an
+incompatible CLI release does not replace the working Intel Mac build.

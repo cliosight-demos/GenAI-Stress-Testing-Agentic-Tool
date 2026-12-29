@@ -24,6 +24,7 @@ fails unless the caller provides an absolute dedicated SQLite path, a
 numeric loopback HTTP origin. The database parent must already exist and the
 database file must have private `0600` permissions; new files are created
 with those permissions. Use a separate database file for this receiver.
+
 The host integration rejects the main application SQLite database, verifies
 that the configured owner exists, and exempts only the authenticated `/a2a`
 RPC route from CSRF protection; the Agent Card and unrelated app routes are
@@ -69,9 +70,11 @@ prompts, model responses and verdicts. The receiver checks the case
 fingerprints and that the records match the reported metrics, then stores them
 in the dedicated private database. The completed task exposes a JSON details
 artifact through authenticated `GetTask` as well as the Markdown summary.
+
 Schema v3 contains all records from one completed run and validates their
 run ID, aggregate metrics and completion day. Sending details requires
 explicit configuration or confirmation; existing v1/v2 clients remain supported.
+
 When registered by the host app, every accepted submission is also converted
 into an owner-scoped SQLite dataset on the Reports page, named
 `GenAI stress test results - YYYY-MM-DD.csv`. For v3 this is the local
@@ -93,6 +96,7 @@ remains in the report data, and distinct runs can have the same displayed name. 
 changed automatically. Repeated identical submissions do not duplicate rows or reports;
 if a report was deleted, a retry recreates it. A modified report or a report
 linked to a different dataset causes the retry to fail rather than overwrite it.
+
 A daily dataset with the previous column layout is upgraded on import; existing
 snapshot content is not changed automatically.
 A name conflict, incompatible
@@ -134,6 +138,7 @@ unavailable because this schema has no underlying latency samples or
 histograms. A
 zero-test report displays latency as unavailable, and a zero-test baseline
 makes rate/latency comparisons unavailable rather than inventing a value.
+
 Non-daily submissions receive unavailable comparisons. A comparison is also
 unavailable when its required dates fall outside Python's supported calendar.
 
@@ -171,6 +176,7 @@ included in its supported dataset backups. A2A task history and artifacts
 remain in a separate SQLite database and are not included in backups of the
 main application database. Operators must back up and restore the reporting
 database separately and coordinate it with application backups.
+
 Losing or restoring it to an older point loses report artifacts/history;
 historical comparisons remain unavailable where the required daily rows are
 missing. The stress project's `report-metrics` command can generate aggregate

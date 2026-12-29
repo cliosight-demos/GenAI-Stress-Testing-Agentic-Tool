@@ -53,8 +53,8 @@ Open **GenAI stress testing** from Cliosight, or visit
 http://127.0.0.1:8765 after signing in. Use `127.0.0.1` for both apps.
 Choose the rule, languages, supporting models and target; generate and review
 cases, run the target, then inspect the report. The
-[screenshot walkthrough](docs/baseline-walkthrough.md) shows this flow and the
-separate fictional-rule baseline workflow.
+[screenshot walkthrough](docs/baseline-walkthrough.md) shows both apps,
+including the separate fictional-rule baseline workflow.
 
 ### Run a rule from the command line
 

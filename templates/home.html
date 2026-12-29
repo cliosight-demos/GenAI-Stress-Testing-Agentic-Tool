@@ -1,7 +1,8 @@
 {% extends "base.html" %}
+{% block body_class %}home-page{% endblock %}
 {% block content %}
 <div class="page-heading">
-  <div><p class="eyebrow">YOUR WORKSPACE</p><h1>Reports</h1>
+  <div><p class="eyebrow">YOUR WORKSPACE</p><h1>Data Analysis</h1>
   <p>Upload CSV files, query data with SQL, and save snapshots.</p></div>
 </div>
 <section class="card" id="reports">
@@ -66,6 +67,98 @@
     </tbody>
   </table></div>
 </section>
+{% if is_primary_admin or config.get('GENAI_UI_OWNER_ID') == session.get('user_id') %}
+<section class="card" id="role-evidence">
+  <h2>Supporting-model evidence review</h2>
+  <p>Review synthetic evaluation evidence here. If you have not decided after 24 hours,
+    three Copilot models may review it in the background. The committee does not review
+    baseline creation or replace existing human case approvals.</p>
+  <p>Submit only non-sensitive, synthetic scenarios and model outputs. They will be sent
+    to Copilot and may incur charges. The application does not enforce a spending limit.
+    Manually submitted outputs are not independently verified and do not enable automatic routing.</p>
+  <p>Changing your username or password makes your existing review history inaccessible
+    and prevents pending reviews from running. Review or delete evidence before changing credentials.</p>
+  <label for="role-review-scope">Application</label>
+  <select id="role-review-scope">
+    {% if is_primary_admin %}<option value="cliosight">Cliosight</option>{% endif %}
+    {% if config.get('GENAI_UI_OWNER_ID') == session.get('user_id') %}<option value="genai">GenAI stress testing</option>{% endif %}
+  </select>
+  <label><input id="role-routing-enabled" type="checkbox" disabled> Enable adaptive routing for this application</label>
+  <p>Currently applies to Cliosight row summaries and GenAI web-run answer verifiers only.
+    It uses approved, app-captured local evidence; the target model never changes.
+    Changes affect new work, not work already running.</p>
+  <h3>Capture local evaluation evidence</h3>
+  <p>Provide 30-50 distinct synthetic development cases and 2-4 installed local models.
+    The worker captures their outputs. Row summaries are scored by exact normalized text;
+    verifier cases use the app's answer-verification gate. Review the results before approval.</p>
+  <label for="role-capture-json">Synthetic evaluation JSON</label>
+  <textarea id="role-capture-json" rows="8" spellcheck="false"></textarea>
+  <details>
+    <summary>Show evaluation formats</summary>
+    <p>Each example shows one case; replace it with at least 30 distinct cases.</p>
+    <pre>{
+  "task": {"kind": "row_summary", "columns": ["value"], "instructions": "One sentence."},
+  "models": ["model-a", "model-b"], "confirm_synthetic": true,
+  "cases": [{"id": "1", "input": ["fictional value"], "expected": "fictional value"}]
+}
+
+{
+  "task": {"kind": "verifier", "rule": "Fictional rule", "language": "en"},
+  "models": ["model-a", "model-b"], "confirm_synthetic": true,
+  "cases": [{"id": "1", "input": {"answer": "Fictional answer", "facts": ["Fictional fact"]},
+             "expected": true}]
+}</pre>
+  </details>
+  <label><input id="role-capture-consent" type="checkbox">
+    I consent to potential Copilot committee review and charges if I do not decide within 24 hours.</label>
+  <div class="action-row">
+    <button id="role-capture-start" type="button">Capture evaluation</button>
+    <button id="role-capture-refresh" type="button" class="secondary">Refresh evaluations</button>
+  </div>
+  <label for="role-capture-list">Evaluations</label>
+  <select id="role-capture-list"><option value="">Select evaluation</option></select>
+  <button id="role-capture-cancel" type="button" class="secondary" disabled>Cancel evaluation</button>
+  <p id="role-capture-status" role="status" aria-live="polite"></p>
+  <label for="role-evidence-json">Synthetic evidence JSON</label>
+  <textarea id="role-evidence-json" rows="8" spellcheck="false"></textarea>
+  <details>
+    <summary>Show evidence format</summary>
+    <pre>{
+  "purpose": "supporting_role_evaluation",
+  "context": {"role": "verifier", "domain": "fictional",
+    "business_rule": "synthetic-rule", "language": "en", "evaluation": "fixture-v1"},
+  "required_dimensions": ["accuracy"],
+  "cases": [{"id": "case-1", "dimension": "accuracy", "split": "development",
+    "reviewed_by": "pending", "outcomes": [
+      {"provider": "ollama", "model": "example", "version": "digest", "passed": true}]}],
+  "artifacts": [{"id": "case-1", "dimension": "accuracy", "scenario": "A fictional scenario",
+    "expected": "42", "outputs": [
+      {"provider": "ollama", "model": "example", "version": "digest", "response": "42"}]}]
+}</pre>
+    <p>This example illustrates the format; one case is not sufficient evidence for model selection.</p>
+  </details>
+  <label><input id="role-synthetic-confirm" type="checkbox">
+    I confirm all evidence is non-sensitive and synthetic.</label>
+  <label><input id="role-copilot-confirm" type="checkbox">
+    I consent to sending it to Copilot and the potential charges.</label>
+  <div class="action-row">
+    <button id="role-evidence-submit" type="button">Submit for review</button>
+    <button id="role-evidence-refresh" type="button" class="secondary">Refresh reviews</button>
+  </div>
+  <label for="role-evidence-list">Submitted evidence</label>
+  <select id="role-evidence-list"><option value="">Select evidence</option></select>
+  <pre id="role-evidence-detail" tabindex="0">Select evidence to inspect it.</pre>
+  <label><input id="role-review-confirm" type="checkbox">
+    I have inspected the scenarios, expected results, model outputs and claimed outcomes.</label>
+  <div class="action-row">
+    <button id="role-evidence-approve" type="button" disabled>Approve</button>
+    <button id="role-evidence-reject" type="button" class="secondary" disabled>Reject</button>
+    <button id="role-evidence-delete" type="button" class="secondary" disabled>Delete evidence</button>
+  </div>
+  <p id="role-evidence-status" role="status" aria-live="polite"></p>
+  <script src="{{ url_for('static', filename='role-review.js') }}" defer></script>
+</section>
+{% endif %}
 <section class="card" id="data-integrity">
   <h2>Data integrity</h2>
   <p>Run a partial, read-only check of the application database and your stored records.</p>

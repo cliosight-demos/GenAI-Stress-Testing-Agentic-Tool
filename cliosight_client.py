@@ -49,6 +49,10 @@ class CliosightClient:
         """Read the server-wide AI model settings as the server administrator."""
         return self._request("GET", "/api/ai/model-config").json()
 
+    def get_model_discovery(self):
+        """Read model-catalog discovery status as the server administrator."""
+        return self._request("GET", "/api/ai/model-discovery").json()
+
     def set_model_config(self, primary_model, reviewer_model, automation_model):
         """Replace the server-wide local AI model settings."""
         return self._write("PUT", "/api/ai/model-config", {
@@ -446,6 +450,12 @@ class CliosightClient:
 
     def read_automation_run(self, run_id):
         return self._request("GET", f"/api/automation/runs/{int(run_id)}").json()
+
+    def approve_genai_cases(self, run_id, step, fingerprint, *, confirmed=False):
+        """Approve displayed cases after actual human review; resume separately."""
+        return self._write("POST", f"/api/automation/runs/{int(run_id)}/genai-approve", {
+            "step": step, "fingerprint": fingerprint, "confirmed": confirmed,
+        }).json()
 
     def wait_for_automation_run(self, run_id, timeout=300, poll_seconds=2):
         """Poll until a run finishes; returns its details, including steps and outputs."""

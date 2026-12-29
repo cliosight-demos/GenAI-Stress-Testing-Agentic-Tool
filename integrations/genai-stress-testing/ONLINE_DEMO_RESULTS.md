@@ -43,5 +43,5 @@ Both runs are in local daily dataset `1`, with run IDs
 `f9dfdb597d55460b93a42f44767dc774` and
 `78ec346c4a864b3f833c72c233e6b9f6`, respectively. These links and IDs are
 specific to that local instance and require the owning account. The
-[SDK bridge notebook](../../genai_sdk_bridge.ipynb) can read the two runs and
+[SDK bridge notebook](../../notebooks/genai_sdk_bridge.ipynb) can read the two runs and
 compare them without resubmitting reports.

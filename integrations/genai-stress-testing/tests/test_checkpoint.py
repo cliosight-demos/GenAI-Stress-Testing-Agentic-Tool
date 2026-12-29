@@ -5,7 +5,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from cliosight import harness, metrics, reporting
+from cliosight import adversary, harness, metrics, reporting
 
 
 class CheckpointTests(unittest.TestCase):
@@ -62,6 +62,22 @@ class CheckpointTests(unittest.TestCase):
                     harness.run([self.item], kinds=("answer",), langs=("en", "hi"),
                                 checkpoint_path=path, resume=True)
                 self.assertFalse(Path(str(path) + ".lock").exists())
+
+    def test_resume_rejects_changed_per_language_review_policy(self):
+        data = dict(self.item, tasks={"en": "Write code."}, reviewed=False)
+        fingerprint = adversary.review_fingerprint(data, "en")
+        data["reviewed_languages"] = {"en": fingerprint}
+        data["ai_reviewed_languages"] = {"en": {"fingerprint": fingerprint, "reviewer": "mock:reviewer"}}
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "checkpoint.json"
+            with patch.object(harness, "role_config", return_value=("mock", "model")), \
+                    patch.object(harness, "complete", side_effect=RuntimeError("interrupted")):
+                with self.assertRaisesRegex(RuntimeError, "interrupted"):
+                    harness.run([data], kinds=("answer",), langs=["en"], checkpoint_path=path,
+                                review_policies={"en": "human"})
+                with self.assertRaisesRegex(ValueError, "configuration"):
+                    harness.run([data], kinds=("answer",), langs=["en"], checkpoint_path=path,
+                                resume=True, review_policies={"en": "ai"})
 
     def test_existing_checkpoint_and_concurrent_lock_fail_explicitly(self):
         with tempfile.TemporaryDirectory() as directory, \

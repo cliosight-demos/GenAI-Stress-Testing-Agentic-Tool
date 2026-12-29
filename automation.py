@@ -18,6 +18,7 @@ from jsonschema import Draft202012Validator
 
 from automation_jobs import ArtifactStore, INPUTS, OUTPUTS, execute_job, validate_parameters
 from cliosight_client import CliosightClient
+from cliosight_app.genai.stress_pipeline import PipelinePending
 
 
 ROOT = Path(__file__).resolve().parent
@@ -39,16 +40,17 @@ class WorkflowFailed(RuntimeError):
 
 
 class WorkflowPaused(RuntimeError):
-    def __init__(self, run_id: str, cancelled: bool = False):
+    def __init__(self, run_id: str, cancelled: bool = False, pending: bool = False):
         self.run_id = run_id
         self.cancelled = cancelled
+        self.pending = pending
         super().__init__("Workflow paused" if not cancelled else "Workflow stopped")
 
 
 def validate_definition(definition: dict, inputs: dict) -> list:
     if not isinstance(inputs, dict):
         raise ValueError("Workflow inputs must be an object.")
-    schema = json.loads((ROOT / "automation_schema.json").read_text())
+    schema = json.loads((ROOT / "cliosight_app" / "automation" / "automation_schema.json").read_text())
     Draft202012Validator(schema).validate(definition)
     if definition["trigger_definition"]["workflow_code"] != definition["code"]:
         raise ValueError("Trigger must reference this workflow's code.")
@@ -58,7 +60,8 @@ def validate_definition(definition: dict, inputs: dict) -> list:
     for job in jobs.values():
         validate_parameters(job["operation"], job["parameters"])
         if job["operation"] in {"save_report", "write_dataset", "send_email", "backup_account_database",
-                                 "import_external_api", "daily_easy_target", "daily_easy_report"} and job.get("max_attempts", 1) != 1:
+                                 "import_external_api", "daily_easy_target", "daily_easy_report",
+                                 "genai_pipeline"} and job.get("max_attempts", 1) != 1:
             raise ValueError("Cliosight writes, backups, and emails cannot be retried automatically.")
     steps = definition["workflow_definition"]["steps"]
     by_code = {step["code"]: step for step in steps}
@@ -260,6 +263,15 @@ class WorkflowRunner:
             with self.connect() as connection:
                 connection.execute("UPDATE runs SET status='succeeded', outputs_json=?, finished_at=? WHERE id=?",
                                    (json_text(final), now(), run_id))
+        except PipelinePending as exc:
+            with self.connect() as connection:
+                connection.execute(
+                    "UPDATE steps SET status='pending', output_json=?, error=?, finished_at=? "
+                    "WHERE run_id=? AND code=?",
+                    (json_text({"genai": exc.detail}), str(exc), now(), run_id, step_code),
+                )
+                connection.execute("UPDATE runs SET status='paused' WHERE id=?", (run_id,))
+            raise WorkflowPaused(run_id, pending=True) from exc
         except WorkflowPaused:
             raise
         except Exception as exc:

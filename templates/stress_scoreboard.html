@@ -1,0 +1,59 @@
+{% extends "base.html" %}
+{% block title %}Stress-test scoreboard | Cliosight{% endblock %}
+{% block content %}
+<div class="page-heading"><div><p class="eyebrow">LIVE REPORT</p><h1>GenAI performance scoreboard</h1>
+  <p>Received complete runs and demo aggregate groups. Automatically refreshed every 15 seconds.</p></div>
+  <button class="secondary" type="button" id="scoreboard-refresh">Refresh now</button>
+</div>
+<p>Reported pass rate = passed responses / reported responses. Demo dates are relabeled; demo groups contain historical results.</p>
+<details class="scoreboard-note">
+  <summary>How to interpret these results</summary>
+  <p>Original plans and coverage are not available here. Results are descriptive, not a ranking:
+    compare matching cases, difficulty, model versions and evaluator settings, and review AI verdicts and infrastructure errors.
+    Regressions cannot be established from these aggregate scores alone. The
+    <a href="http://127.0.0.1:8765/python-sdk">GenAI SDK documentation</a> describes matched-run comparison.</p>
+</details>
+<div class="scoreboard-filters" aria-label="Filter scoreboard results">
+  <label for="scoreboard-source">Source
+    <select id="scoreboard-source"><option value="">All sources</option><option value="run">Received runs</option><option value="demo">Historical demo groups</option></select>
+  </label>
+  <label for="scoreboard-model">Model
+    <select id="scoreboard-model"><option value="">All models</option></select>
+  </label>
+  <label for="scoreboard-difficulty">Difficulty
+    <select id="scoreboard-difficulty"><option value="">All difficulties</option></select>
+  </label>
+  <label for="scoreboard-language">Language
+    <select id="scoreboard-language"><option value="">All languages</option></select>
+  </label>
+</div>
+<p class="scoreboard-filter-note">Difficulty and language filters use demo-group labels. Received runs do not expose those breakdowns here and are excluded when either filter is selected.</p>
+<p id="scoreboard-status" role="status">Loading scoreboard…</p>
+<dl class="scoreboard-summary" aria-label="Visible result counts">
+  <div><dt>Visible results</dt><dd id="scoreboard-visible-count">—</dd></div>
+  <div><dt>Received runs</dt><dd id="scoreboard-run-count">—</dd></div>
+  <div><dt>Historical demo groups</dt><dd id="scoreboard-demo-count">—</dd></div>
+</dl>
+<nav class="scoreboard-pagination" aria-label="Scoreboard pages above results" hidden>
+  <button class="secondary scoreboard-prev" type="button" aria-controls="scoreboard-rows scoreboard-chart">Previous</button>
+  <span class="scoreboard-page-label"></span>
+  <button class="secondary scoreboard-next" type="button" aria-controls="scoreboard-rows scoreboard-chart">Next</button>
+</nav>
+<div class="scoreboard-grid">
+  <section class="card"><h2>Results</h2>
+    <p>Counts reflect the selected filters. Colors identify models; badges identify demo difficulty levels. Colors repeat after 12 models.</p>
+    <div class="table-wrap"><table><thead><tr><th>Day</th><th>Model</th><th>Run / group</th><th>Passed / reported</th><th>Pass rate</th><th>Report</th></tr></thead>
+      <tbody id="scoreboard-rows"></tbody></table></div>
+  </section>
+  <section class="card"><h2>Reported pass rate</h2>
+    <p>Each bar shows one received run or historical demo group, not a matched-case comparison.</p>
+    <div id="scoreboard-chart" aria-label="Reported pass rate by run or demo group"></div>
+  </section>
+</div>
+<nav class="scoreboard-pagination" aria-label="Scoreboard pages below chart" hidden>
+  <button class="secondary scoreboard-prev" type="button" aria-controls="scoreboard-rows scoreboard-chart">Previous</button>
+  <span class="scoreboard-page-label"></span>
+  <button class="secondary scoreboard-next" type="button" aria-controls="scoreboard-rows scoreboard-chart">Next</button>
+</nav>
+{% endblock %}
+{% block scripts %}<script src="{{ url_for('static', filename='stress-scoreboard.js') }}" defer></script>{% endblock %}

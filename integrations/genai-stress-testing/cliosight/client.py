@@ -16,7 +16,7 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
 class GenAIStressClient:
     """Read archived runs and build scoreboards without invoking models."""
 
-    def __init__(self, base_url="http://127.0.0.1:8765", *, timeout=30):
+    def __init__(self, base_url="http://127.0.0.1:8765", *, timeout=30, cookie_jar=None):
         parsed = urlsplit(base_url)
         if (parsed.scheme != "http" or parsed.hostname not in ("127.0.0.1", "localhost", "::1")
                 or parsed.username or parsed.password or parsed.path not in ("", "/")
@@ -26,7 +26,10 @@ class GenAIStressClient:
             raise ValueError("timeout must be between 0 and 300 seconds")
         self.base_url = base_url.rstrip("/")
         self.timeout = timeout
-        self._http = urllib.request.build_opener(urllib.request.ProxyHandler({}), _NoRedirect())
+        handlers = [urllib.request.ProxyHandler({}), _NoRedirect()]
+        if cookie_jar is not None:
+            handlers.append(urllib.request.HTTPCookieProcessor(cookie_jar))
+        self._http = urllib.request.build_opener(*handlers)
 
     def _get(self, path):
         with self._http.open(self.base_url + path, timeout=self.timeout) as response:

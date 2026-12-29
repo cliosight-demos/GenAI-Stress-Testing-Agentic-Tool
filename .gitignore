@@ -24,10 +24,10 @@ HANDOFF.md
 *.csv
 !/sample-sales.csv
 *.ipynb
-!/automation_demo.ipynb
-!/cliosight_methods_demo.ipynb
-!/finance_collections_demo.ipynb
-!/genai_*.ipynb
+!/notebooks/automation_demo.ipynb
+!/notebooks/cliosight_methods_demo.ipynb
+!/notebooks/finance_collections_demo.ipynb
+!/notebooks/genai_*.ipynb
 *.joblib
 *.pkl
 *.gguf

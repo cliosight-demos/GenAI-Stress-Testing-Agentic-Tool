@@ -19,12 +19,13 @@ import requests
 from werkzeug.serving import make_server
 
 import automation
-import automation_events as events
-import account_backup
-import stress_daily
+from cliosight_app.automation import automation_events as events
+from cliosight_app.accounts import account_backup
+from cliosight_app.genai import stress_daily
+from cliosight_app.genai import stress_pipeline
 from app import app, db, init_db
-from automation_mail import MailError, send_summary_email, send_table_email
-from automation_schedule import first_run, next_cron, next_run, validate_schedule
+from cliosight_app.automation.automation_mail import MailError, send_summary_email, send_table_email
+from cliosight_app.automation.automation_schedule import first_run, next_cron, next_run, validate_schedule
 from automation_worker import AccountClient, Worker
 from cliosight_client import CliosightClient
 
@@ -191,7 +192,7 @@ class AutomationQueueTests(unittest.TestCase):
         config = client.create_automation_config("workflow", "Daily Easy test", stress_daily.workflow())
         queued = client.run_workflow(config["id"])
 
-        def fake_target(model, store, step):
+        def fake_target(model, store, step, review_policy="either"):
             rows = [{
                 "model": model, "language": language, "kind": kind, "status": "completed",
                 "passed": True, "error": "", "verifier": "local", "case_fingerprint": "case",
@@ -209,6 +210,105 @@ class AutomationQueueTests(unittest.TestCase):
         self.assertEqual(float(overall["score_percent"]), 100)
         self.assertEqual(int(overall["completed"]), 80)
 
+    def test_genai_pipeline_human_gate_owner_csrf_stale_approval_and_resume(self):
+        with app.app_context():
+            owner_id = db().execute("SELECT id FROM users WHERE username='alice'").fetchone()["id"]
+        account = AccountClient(app, owner_id, "alice", "http://localhost", 0)
+        workflow = stress_pipeline.workflow()
+        workflow["job_definitions"] = workflow["job_definitions"][:1]
+        workflow["workflow_definition"]["steps"] = workflow["workflow_definition"]["steps"][:1]
+        workflow["workflow_definition"]["outputs"] = {"easy": {"step": "easy", "output": "runs"}}
+        config = account.create_automation_config("workflow", "GenAI", workflow)
+        queued = account.run_workflow(config["id"], {"allow_copilot": True})
+        pending = {"status": "pending_review", "difficulty": "easy", "fingerprint": "a" * 64,
+                   "languages": ["hi"], "items": [{"rule_text": "Review me."}], "message": "Needs review"}
+
+        def pipeline_job(parameters, inputs, store, client, step):
+            detail = client.read_automation_run(queued["id"])
+            review = ((detail["steps"] or [{}])[0].get("output") or {}).get("genai", {})
+            if review.get("approved_fingerprint") != pending["fingerprint"]:
+                raise stress_pipeline.PipelinePending(pending)
+            return {"runs": [{"run_id": "test-run", "task_id": "test-task"}]}
+
+        with patch.object(stress_pipeline, "execute", side_effect=pipeline_job):
+            self.worker.run_next()
+            paused = account.read_automation_run(queued["id"])
+            self.assertEqual(paused["status"], "paused", paused)
+            self.assertEqual(paused["steps"][0]["output"]["genai"]["languages"], ["hi"])
+            path = f"/api/automation/runs/{queued['id']}/genai-approve"
+            body = {"step": "easy", "fingerprint": pending["fingerprint"], "confirmed": True}
+            self.assertEqual(self.client.post(path, json=body).status_code, 400)
+            other = app.test_client()
+            self.account(other, "bob")
+            self.assertEqual(other.post(path, json=body, headers={
+                "X-CSRF-Token": self.token(other)}).status_code, 404)
+            self.assertEqual(self.client.post(path, headers=self.headers,
+                                             json={**body, "fingerprint": "stale"}).status_code, 409)
+            response = self.client.post(path, headers=self.headers, json=body)
+            self.assertEqual(response.status_code, 200, response.get_json())
+            approved = account.approve_genai_cases(
+                queued["id"], "easy", pending["fingerprint"], confirmed=True)
+            self.assertEqual(approved["steps"][0]["output"]["genai"]["approved_by"], "alice")
+            self.assertEqual(account.read_automation_run(queued["id"])["status"], "paused")
+            self.client.post(f"/api/automation/runs/{queued['id']}/resume", headers=self.headers)
+            self.worker.run_next()
+        result = account.read_automation_run(queued["id"])
+        self.assertEqual(result["status"], "succeeded", result)
+        self.assertEqual(result["outputs"]["easy"][0]["task_id"], "test-task")
+
+    def test_genai_disputed_answer_review_requires_owner_and_current_complete_decisions(self):
+        with app.app_context():
+            owner_id = db().execute("SELECT id FROM users WHERE username='alice'").fetchone()["id"]
+        account = AccountClient(app, owner_id, "alice", "http://localhost", 0)
+        workflow = stress_pipeline.workflow()
+        workflow["job_definitions"] = workflow["job_definitions"][:1]
+        workflow["workflow_definition"]["steps"] = workflow["workflow_definition"]["steps"][:1]
+        workflow["workflow_definition"]["outputs"] = {"easy": {"step": "easy", "output": "runs"}}
+        config = account.create_automation_config("workflow", "GenAI", workflow)
+        queued = account.run_workflow(config["id"], {"allow_copilot": True})
+        pending = {"status": "pending_answer_review", "difficulty": "easy", "fingerprint": "b" * 64,
+                   "answers": [{"index": 0}, {"index": 2}], "message": "Needs review"}
+
+        def pipeline_job(parameters, inputs, store, client, step):
+            detail = client.read_automation_run(queued["id"])
+            review = ((detail["steps"] or [{}])[0].get("output") or {}).get("genai", {})
+            if not review.get("answer_review"):
+                raise stress_pipeline.PipelinePending(pending)
+            self.assertEqual(review["answer_review"]["decisions"], {"0": True, "2": False})
+            self.assertEqual(review["answer_review"]["reviewed_by"], "alice")
+            return {"runs": [{"run_id": "test-run", "task_id": "test-task"}]}
+
+        with patch.object(stress_pipeline, "execute", side_effect=pipeline_job):
+            self.worker.run_next()
+            self.assertEqual(account.read_automation_run(queued["id"])["status"], "paused")
+            path = f"/api/automation/runs/{queued['id']}/genai-review-answers"
+            body = {"step": "easy", "fingerprint": pending["fingerprint"], "confirmed": True,
+                    "decisions": {"0": True, "2": False}}
+            self.assertEqual(self.client.post(path, json=body).status_code, 400)
+            other = app.test_client()
+            self.account(other, "bob")
+            self.assertEqual(other.post(path, json=body, headers={"X-CSRF-Token": self.token(other)}).status_code, 404)
+            self.assertEqual(self.client.post(path, headers=self.headers,
+                                             json={**body, "fingerprint": "stale"}).status_code, 409)
+            self.assertEqual(self.client.post(path, headers=self.headers,
+                                             json={**body, "decisions": {"0": True}}).status_code, 409)
+            self.assertEqual(self.client.post(path, headers=self.headers, json=body).status_code, 200)
+            self.assertEqual(self.client.post(path, headers=self.headers, json=body).status_code, 409)
+            self.client.post(f"/api/automation/runs/{queued['id']}/resume", headers=self.headers)
+            self.worker.run_next()
+        self.assertEqual(account.read_automation_run(queued["id"])["status"], "succeeded")
+
+    def test_genai_reporting_capability_requires_matching_account_and_origin(self):
+        path = "/api/automation/genai-reporting"
+        self.assertEqual(self.client.get(path).status_code, 403)
+        with app.app_context():
+            owner = db().execute("SELECT id FROM users WHERE username='alice'").fetchone()["id"]
+        with patch.dict(app.config, {"A2A_REPORT_OWNER_ID": owner, "A2A_REPORTING_DATABASE": "configured"}), \
+                patch.dict(os.environ, {"CLIOSIGHT_A2A_PUBLIC_BASE_URL": "http://localhost"}):
+            self.assertEqual(self.client.get(path).status_code, 200)
+            with patch.dict(os.environ, {"CLIOSIGHT_A2A_PUBLIC_BASE_URL": "http://127.0.0.1:5000"}):
+                self.assertEqual(self.client.get(path).status_code, 409)
+
     def test_notebook_email_example_sends_to_local_smtp(self):
         report_id = self.report()
         with app.app_context():
@@ -220,7 +320,7 @@ class AutomationQueueTests(unittest.TestCase):
             self.worker.pass_once()
             return wait(run_id, timeout=5, poll_seconds=0)
 
-        notebook = json.loads((EXAMPLES.parent / "automation_demo.ipynb").read_text())
+        notebook = json.loads((EXAMPLES.parent / "notebooks" / "automation_demo.ipynb").read_text())
         setup = next("".join(cell["source"]) for cell in notebook["cells"]
                      if cell["cell_type"] == "code" and "EXAMPLE = ''" in "".join(cell["source"]))
         example = next("".join(cell["source"]) for cell in notebook["cells"]
@@ -729,7 +829,7 @@ class AutomationQueueTests(unittest.TestCase):
         other = app.test_client()
         self.account(other, "bob")
         other_headers = {"X-CSRF-Token": self.token(other)}
-        with patch("automation_events.utc_now", return_value=now):
+        with patch('cliosight_app.automation.automation_events.utc_now', return_value=now):
             for name in ("first", "second"):
                 result = self.client.post("/api/automation/events", headers=self.headers, json={
                     "event_type": "custom.test", "payload": {"name": name}, "event_id": name,
@@ -785,7 +885,7 @@ class AutomationQueueTests(unittest.TestCase):
             self.assertEqual(self.client.post("/api/automation/event-archives", headers=self.headers,
                                               json={"retention_days": 1}).status_code, 409)
 
-        with patch("automation_events.utc_now", return_value=now + timedelta(days=1)):
+        with patch('cliosight_app.automation.automation_events.utc_now', return_value=now + timedelta(days=1)):
             self.assertEqual(self.client.get(path).status_code, 404)
             self.assertEqual(self.client.get(path + "/download").status_code, 404)
             self.assertEqual(self.client.get("/api/automation/event-archives").json["archives"], [])
@@ -800,7 +900,7 @@ class AutomationQueueTests(unittest.TestCase):
 
     def test_archive_survives_normal_retention_and_paginates(self):
         now = datetime(2026, 12, 21, 6, 0, tzinfo=UTC)
-        with patch("automation_events.utc_now", return_value=now):
+        with patch('cliosight_app.automation.automation_events.utc_now', return_value=now):
             archives = []
             for name in ("first", "second"):
                 self.client.post("/api/automation/events", headers=self.headers, json={
@@ -818,16 +918,62 @@ class AutomationQueueTests(unittest.TestCase):
             self.assertEqual(older["archives"][0]["id"], archives[0])
             self.assertIsNone(older["next_before"])
 
-        with patch("automation_events.utc_now", return_value=now + timedelta(days=31)):
+        with patch('cliosight_app.automation.automation_events.utc_now', return_value=now + timedelta(days=31)):
             with self.worker.connect() as connection, connection:
                 events.prune_events(connection)
             self.assertEqual(self.client.get("/api/automation/events").json["events"], [])
             self.assertEqual(len(self.client.get("/api/automation/event-archives").json["archives"]), 2)
 
+    def test_delete_event_archive_is_owner_scoped_and_preserves_other_data(self):
+        other = app.test_client()
+        self.account(other, "bob")
+        other_headers = {"X-CSRF-Token": self.token(other)}
+        now = datetime(2026, 12, 21, 6, 0, tzinfo=UTC)
+        with patch('cliosight_app.automation.automation_events.utc_now', return_value=now):
+            event = self.client.post("/api/automation/events", headers=self.headers, json={
+                "event_type": "custom.test", "payload": {}, "event_id": "first",
+            }).json
+            with self.worker.connect() as connection, connection:
+                connection.execute(
+                    "INSERT INTO automation_runs (owner_id, workflow_name, started_by, event_id, "
+                    "status, definition_json, inputs_json, queued_at) VALUES "
+                    "(1, 'test', 'event', ?, 'succeeded', '{}', '{}', ?)",
+                    (event["event_id"], events.stamp(now)),
+                )
+            archive = self.client.post("/api/automation/event-archives", headers=self.headers,
+                                       json={"retention_days": 30}).json["id"]
+            self.client.post("/api/automation/events", headers=self.headers, json={
+                "event_type": "custom.test", "payload": {}, "event_id": "second",
+            })
+            retained = self.client.post("/api/automation/event-archives", headers=self.headers,
+                                        json={"retention_days": 30}).json["id"]
+            self.client.post("/api/automation/events", headers=self.headers, json={
+                "event_type": "custom.test", "payload": {}, "event_id": "recent",
+            })
+            other.post("/api/automation/events", headers=other_headers, json={
+                "event_type": "custom.test", "payload": {},
+            })
+            other_archive = other.post("/api/automation/event-archives", headers=other_headers,
+                                       json={"retention_days": 30}).json["id"]
+            path = f"/api/automation/event-archives/{archive}"
+            self.assertEqual(other.delete(path, headers=other_headers).status_code, 404)
+            self.assertEqual(self.client.delete(path).status_code, 400)
+            self.assertEqual(self.client.get(path).status_code, 200)
+            self.assertEqual(self.client.delete(path, headers=self.headers).status_code, 204)
+            self.assertEqual(self.client.delete(path, headers=self.headers).status_code, 404)
+            self.assertEqual(self.client.get(path).status_code, 404)
+            self.assertEqual(self.client.get(path + "/download").status_code, 404)
+            self.assertEqual(self.client.get(f"/api/automation/event-archives/{retained}").status_code, 200)
+            self.assertEqual(other.get(f"/api/automation/event-archives/{other_archive}").status_code, 200)
+            self.assertEqual(len(self.client.get("/api/automation/events").json["events"]), 1)
+            with self.worker.connect() as connection:
+                self.assertIsNone(connection.execute(
+                    "SELECT event_id FROM automation_runs").fetchone()[0])
+
     def test_account_backup_preserves_event_archive_metadata(self):
         now = datetime(2026, 12, 21, 6, 0, tzinfo=UTC)
         original_database = app.config["DATABASE"]
-        with patch("automation_events.utc_now", return_value=now):
+        with patch('cliosight_app.automation.automation_events.utc_now', return_value=now):
             self.client.post("/api/automation/events", headers=self.headers, json={
                 "event_type": "custom.test", "payload": {"value": "archived"},
             })

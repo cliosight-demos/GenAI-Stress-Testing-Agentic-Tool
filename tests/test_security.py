@@ -6,7 +6,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from app import app, init_db
-from security_settings import UsageLimiter, load_settings
+from cliosight_app.security_settings import UsageLimiter, load_settings
 
 
 class SecurityTests(unittest.TestCase):

@@ -84,6 +84,7 @@ and language. Verify the aggregate before deleting the corresponding detailed
 reports, daily dataset rows and A2A history. Preserve unrelated data, the
 historical demo aggregate and GenAI run archives. Retrying, late arrivals,
 concurrent imports and crashes must not lose results or double-count them.
+
 The A2A task write and application import currently use separate transactions;
 deleting a task alone allows its archived run to be imported again. A durable
 deduplication and recovery strategy is required. Any schema change must also
@@ -95,6 +96,7 @@ its rows, groups individual completion times in `Asia/Kolkata`, and saves a
 separate report. It reads only the supplied dataset; rerun it after late
 arrivals and check other datasets, including runs crossing dataset dates. It
 does not establish that all reports have arrived and cannot authorize deletion.
+
 Verified cleanup remains unimplemented. The all-level GenAI pipeline is
 manual-start only; no daily schedules have been configured.
 

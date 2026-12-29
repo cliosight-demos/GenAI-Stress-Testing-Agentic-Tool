@@ -3,6 +3,7 @@
   const list = document.getElementById("config-list");
   const editor = document.getElementById("config-editor");
   const kindInput = document.getElementById("config-kind");
+  const draftSource = document.getElementById("draft-source");
   const nameInput = document.getElementById("config-name");
   const jsonInput = document.getElementById("config-json");
   const draftStatus = document.getElementById("draft-status");
@@ -102,6 +103,29 @@
   }
 
   document.getElementById("generate-draft").addEventListener("click", async () => {
+    const source = draftSource.value;
+    if (source !== "model") {
+      if (source === "example") {
+        openEditor({ kind: kindInput.value, name: "", config: examples[kindInput.value] });
+        setStatus(draftStatus, "Example loaded. Edit the values, then save or discard.");
+        return;
+      }
+      const workflows = {
+        integrity: ["Account integrity check", "Integrity example loaded. Review the checks, then save or discard."],
+        backup: ["Account database backup", "Backup example loaded. Review its coverage, then save or discard."],
+        daily_easy: ["Easy local model scores", "Easy workflow loaded. Review each target and review policy before saving."],
+        genai_summary: ["GenAI closed-day summary", "Summary workflow loaded. Review it before saving; no data is deleted."],
+        genai_pipeline: ["GenAI Easy Medium Hard", "Pipeline loaded. Review language policies, roles and targets. Nothing is run or scheduled."],
+      };
+      if (!Object.hasOwn(workflows, source)) {
+        setStatus(draftStatus, "Unknown draft source.", true);
+        return;
+      }
+      const [name, message] = workflows[source];
+      openEditor({ kind: "workflow", name, config: examples[source] });
+      setStatus(draftStatus, message);
+      return;
+    }
     setStatus(draftStatus, "Generating a draft with the local model...");
     try {
       const prompt = document.getElementById("config-prompt").value;
@@ -116,25 +140,6 @@
     } catch (error) {
       setStatus(draftStatus, error.message, true);
     }
-  });
-
-  document.getElementById("load-example").addEventListener("click", () => {
-    openEditor({
-      kind: kindInput.value,
-      name: "",
-      config: examples[kindInput.value],
-    });
-    setStatus(draftStatus, "Example loaded. Edit the values, then save or discard.");
-  });
-
-  document.getElementById("load-integrity-example").addEventListener("click", () => {
-    openEditor({ kind: "workflow", name: "Account integrity check", config: examples.integrity });
-    setStatus(draftStatus, "Integrity example loaded. Review the checks, then save or discard.");
-  });
-
-  document.getElementById("load-backup-example").addEventListener("click", () => {
-    openEditor({ kind: "workflow", name: "Account database backup", config: examples.backup });
-    setStatus(draftStatus, "Backup example loaded. Review its coverage, then save or discard.");
   });
 
   document.getElementById("save-config").addEventListener("click", async () => {
@@ -170,6 +175,18 @@
   });
 
   kindInput.addEventListener("change", updateJobHelp);
+  document.querySelectorAll("[data-config-kind]").forEach((link) => {
+    link.addEventListener("click", (event) => {
+      if (!editor.hidden && kindInput.value !== link.dataset.configKind) {
+        event.preventDefault();
+        setStatus(editorStatus, "Save or discard this config before choosing another type.", true);
+        editor.scrollIntoView({ behavior: "smooth", block: "start" });
+        return;
+      }
+      kindInput.value = link.dataset.configKind;
+      updateJobHelp();
+    });
+  });
   updateJobHelp();
 
   list.addEventListener("click", async (event) => {

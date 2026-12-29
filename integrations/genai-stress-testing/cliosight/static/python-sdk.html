@@ -5,13 +5,24 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Python SDKs | GenAI stress testing</title>
   <style>
-    :root { color-scheme: light; font-family: system-ui, sans-serif; }
-    :root[data-theme="dark"] { color-scheme: dark; }
-    body { max-width: 960px; margin: 2rem auto; padding: 0 1.25rem; line-height: 1.6; }
-    pre { padding: 1rem; border: 1px solid #888; border-radius: .5rem; overflow-x: auto; }
+    :root { color-scheme: light; --bg: #fff; --ink: #101725; --muted: #303b4b; --line: #000; --soft: #f4f7fa; --link: #075e62; --page-gutter: clamp(20px, 4vw, 48px); font-family: system-ui, sans-serif; }
+    :root[data-theme="dark"] { color-scheme: dark; --bg: #111827; --ink: #f3f4f6; --muted: #c1c7d0; --line: #fff; --soft: #1f2937; --link: #39f5da; }
+    * { box-sizing: border-box; }
+    body { width: min(100%, 1280px); margin: 0 auto; padding: 38px var(--page-gutter) 2rem; background: var(--bg); color: var(--ink); font-weight: 500; line-height: 1.6; }
+    .brand { display: inline-flex; align-items: center; gap: 10px; color: var(--ink); font: 720 22px/1.7 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; letter-spacing: -.8px; text-decoration: none; }
+    .brand strong { font-weight: 720; text-transform: lowercase; }
+    .brand-mark { display: grid; place-items: center; width: 30px; height: 30px; border: 1px solid var(--line); border-radius: 6px; background: #d9ff43; color: #101725; font: 28px/1 ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace; }
+    p, dd { color: var(--muted); }
+    h1 { line-height: 1.2; }
+    h2 { border-left: 4px solid var(--line); padding-left: 12px; }
+    pre { padding: 1rem; border: 1px solid var(--line); border-radius: 6px; background: var(--soft); overflow-x: auto; }
     dt { font-weight: 600; margin-top: 1rem; }
+    li, dt, dd { font-size: 1rem; }
     dd { margin-left: 1.25rem; }
-    a { color: light-dark(#0759a5, #83bfff); }
+    a { color: var(--link); }
+    a:focus-visible { outline: 2px solid var(--ink); outline-offset: 3px; }
+    @media (max-width: 650px) { .brand { font-size: 21px; } }
+    @media (max-width: 500px) { .brand { gap: 5px; font-size: 18px; } .brand-mark { width: 25px; height: 25px; font-size: 23px; } }
   </style>
   <script>
     // Light unless dark was chosen with the main page's toggle.
@@ -20,6 +31,7 @@
   </script>
 </head>
 <body>
+  <header><a class="brand" href="http://127.0.0.1:5000/#" aria-label="Cliosight home"><span class="brand-mark" aria-hidden="true">+</span><strong>cliosight</strong></a></header>
   <nav aria-label="SDK navigation"><a href="/">GenAI stress testing</a> &middot;
     <a href="http://127.0.0.1:5000/python-sdk">Cliosight reporting SDK (default local port)</a></nav>
   <h1>Python SDKs: saved tests to final scoreboard</h1>
@@ -35,8 +47,12 @@
     not published production SDKs. The notebook download requires the enclosing demo repository.</p>
 
   <h2>GenAIStressClient: read-only HTTP methods</h2>
-  <pre><code>from cliosight.sdk import GenAIStressClient
-genai = GenAIStressClient("http://127.0.0.1:8765", timeout=30)
+  <pre><code>from getpass import getpass
+from cliosight_client import CliosightClient
+from cliosight.sdk import GenAIStressClient
+owner = CliosightClient("http://127.0.0.1:5000")
+owner.login(input("Cliosight owner username: "), getpass("Password: "))
+genai = GenAIStressClient("http://127.0.0.1:8765", timeout=30, cookie_jar=owner.session.cookies)
 catalog = genai.runs()
 # Choose IDs explicitly from catalog; no model is invoked.
 records = genai.read_run(run_id)

@@ -5,7 +5,7 @@ import unittest
 from pathlib import Path
 
 from cliosight_client import CliosightClient
-from notebook_storage import clean_notebook, verify_python_code
+from cliosight_app.notebooks.notebook_storage import clean_notebook, verify_python_code
 
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -21,7 +21,7 @@ class NotebookExampleTests(unittest.TestCase):
         calls = set()
         for name in NOTEBOOKS:
             with self.subTest(notebook=name):
-                content = (ROOT / name).read_bytes()
+                content = (ROOT / "notebooks" / name).read_bytes()
                 verification = verify_python_code(clean_notebook(content))
                 self.assertTrue(verification["valid"], verification)
                 for cell in json.loads(content)["cells"]:
@@ -44,7 +44,7 @@ class NotebookExampleTests(unittest.TestCase):
 
     def test_selectable_examples_are_inactive_by_default(self):
         for name in NOTEBOOKS:
-            notebook = json.loads((ROOT / name).read_text())
+            notebook = json.loads((ROOT / "notebooks" / name).read_text())
             for index, cell in enumerate(notebook["cells"]):
                 source = "".join(cell["source"])
                 if cell["cell_type"] != "code" or "if EXAMPLE ==" not in source:

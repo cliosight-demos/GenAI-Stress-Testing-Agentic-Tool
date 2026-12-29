@@ -1,14 +1,43 @@
 {% extends "base.html" %}
-{% block title %}Stress-test report | Cliosight{% endblock %}
+{% block title %}{{ baseline_label or 'Stress-test report' }} | Cliosight{% endblock %}
 {% block content %}
-<div class="page-heading"><div><p class="eyebrow">GENAI STRESS TEST</p><h1>Report details</h1></div></div>
+<div class="page-heading"><div><p class="eyebrow">GENAI STRESS TEST</p><h1>{{ baseline_label or 'Report details' }}</h1></div></div>
 <p><a href="{{ url_for('stress_reports') }}">Back to stress-test reports</a></p>
 <section class="card">
   <p>Received {{ created_at }} · {{ payload.model }} · {{ payload.workload }}</p>
   <h2>Summary</h2><pre>{{ report }}</pre>
   {% if payload.records is defined %}
+    {% if payload.records | selectattr('case_spec.baseline_tag', 'defined') | list %}
+      <h2>Answers flagged for human attention</h2>
+      <ul>
+        {% for record in payload.records if record.kind == 'answer' and record.case_spec.baseline_tag is defined and
+          (record.reviewer_flagged_for_human_review is sameas true or
+           (record.reviewer_flagged_for_human_review is not defined and record.verdict.disputed is sameas true)) %}
+          <li><a href="#record-{{ record.rule_id }}-{{ record.lang }}-{{ record.kind }}">{{ record.rule_id }} / {{ record.lang }}</a></li>
+        {% else %}
+          <li>None recorded.</li>
+        {% endfor %}
+      </ul>
+    {% endif %}
     {% for record in payload.records %}
-      <h2>{{ record.lang }} / {{ record.kind }}</h2>
+      <h2 id="record-{{ record.rule_id }}-{{ record.lang }}-{{ record.kind }}">{{ record.rule_id | default('Unknown case', true) }} / {{ record.lang }} / {{ record.kind }}</h2>
+      {% if record.case_spec.baseline_tag is defined %}
+        <p>Workflow: {{ record.case_spec.baseline_tag }} · Split: {{ record.case_spec.baseline_split | default('Unknown') }}</p>
+        {% if record.kind == 'answer' %}
+          <p>Answer verdict checks the numeric result; explanation review is separate.</p>
+          <p><strong>Flagged by reviewers for human attention:</strong>
+            {% if record.reviewer_flagged_for_human_review is defined %}{{ 'Yes' if record.reviewer_flagged_for_human_review else 'No' }}
+            {% elif record.verdict.disputed is defined %}{{ 'Yes' if record.verdict.disputed else 'No' }}
+            {% else %}Not recorded{% endif %}
+            · <strong>Human reviewed:</strong>
+            {% if record.human_reviewed is defined %}{{ 'Yes' if record.human_reviewed else 'No' }}
+            {% elif record.human_language_review is defined %}Yes
+            {% else %}Not recorded{% endif %}
+          </p>
+        {% endif %}
+        {% if record.human_language_review is defined %}<details><summary>Human explanation review</summary><pre>{{ record.human_language_review | tojson(indent=2) }}</pre></details>{% endif %}
+        {% if record.language_advisory %}<details><summary>Copilot advisory review</summary><pre>{{ record.language_advisory | tojson(indent=2) }}</pre></details>{% endif %}
+      {% endif %}
       <p>Target latency: {% if record.latency_ms is defined and record.latency_ms is number %}{{ record.latency_ms | round(2) }} ms{% else %}Unknown{% endif %} · Difficulty: {{ record.difficulty | default('Unknown', true) }}</p>
       <details><summary>Verification and configuration</summary>
         {% if record.verification is defined %}<pre>{{ record.verification | tojson(indent=2) }}</pre>{% else %}<p>Verification configuration was not recorded.</p>{% endif %}

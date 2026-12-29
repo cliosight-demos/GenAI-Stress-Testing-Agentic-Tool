@@ -1,5 +1,0 @@
-{
-  "provider": "ollama",
-  "primary_model": "qwen3.6:27b",
-  "reviewer_model": "phi4:latest"
-}

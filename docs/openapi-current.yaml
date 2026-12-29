@@ -8,7 +8,8 @@ info:
     Includes every /api operation and the supporting HTML authentication POSTs.
     Local Ollama draft generation is available. Queued workflow runs are
     executed by a separate local worker process (automation_worker.py). No
-    bearer authentication or cloud integrations exist.
+    bearer authentication exists. Background model discovery contacts the
+    Copilot catalog and Ollama's public catalog.
     Use locally with trusted data. This application is not ready for public deployment.
     Read api-guide.md for limits, data-loss semantics and browser-only operations.
 servers:
@@ -27,6 +28,252 @@ tags:
 security:
   - sessionCookie: []
 paths:
+  /api/ai/role-routing:
+    get:
+      tags: [Agent]
+      operationId: getRoleRouting
+      summary: Read the application owner's adaptive-routing switch
+      parameters:
+        - in: query
+          name: scope
+          required: true
+          schema: {type: string, enum: [cliosight, genai]}
+      responses:
+        '200':
+          description: Routing setting for the selected scope
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [scope, enabled]
+                properties:
+                  scope: {type: string, enum: [cliosight, genai]}
+                  enabled: {type: boolean}
+        default: {$ref: '#/components/responses/ApiError'}
+    put:
+      tags: [Agent]
+      operationId: setRoleRouting
+      summary: Change adaptive routing for new work in one application
+      security: [{sessionCookie: [], csrfToken: []}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [scope, enabled]
+              properties:
+                scope: {type: string, enum: [cliosight, genai]}
+                enabled: {type: boolean}
+      responses:
+        '200': {description: Setting saved}
+        default: {$ref: '#/components/responses/ApiError'}
+  /api/ai/role-captures:
+    get:
+      tags: [Agent]
+      operationId: listRoleCaptures
+      summary: List the owner's recent local role evaluations
+      parameters:
+        - in: query
+          name: scope
+          required: true
+          schema: {type: string, enum: [cliosight, genai]}
+      responses:
+        '200': {description: Recent evaluation states}
+        default: {$ref: '#/components/responses/ApiError'}
+    post:
+      tags: [Agent]
+      operationId: submitRoleCapture
+      summary: Queue a synthetic paired local role evaluation
+      description: Requires non-sensitive synthetic inputs and consent to potential Copilot committee review.
+      security: [{sessionCookie: [], csrfToken: []}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [scope, evaluation, confirm_copilot]
+              properties:
+                scope: {type: string, enum: [cliosight, genai]}
+                evaluation: {type: object, additionalProperties: true}
+                confirm_copilot: {type: boolean, enum: [true]}
+      responses:
+        '202': {description: Local evaluation queued}
+        default: {$ref: '#/components/responses/ApiError'}
+  /api/ai/role-captures/{identifier}:
+    parameters:
+      - in: path
+        name: identifier
+        required: true
+        schema: {type: string}
+    get:
+      tags: [Agent]
+      operationId: getRoleCapture
+      summary: Inspect an evaluation's status
+      responses:
+        '200': {description: Evaluation state}
+        default: {$ref: '#/components/responses/ApiError'}
+    delete:
+      tags: [Agent]
+      operationId: cancelRoleCapture
+      summary: Cancel a queued or running evaluation
+      security: [{sessionCookie: [], csrfToken: []}]
+      responses:
+        '204': {description: Evaluation cancelled}
+        default: {$ref: '#/components/responses/ApiError'}
+  /api/ai/role-routing/resolve-verifier:
+    post:
+      tags: [Agent]
+      operationId: resolveGenaiVerifier
+      summary: Resolve the GenAI owner's reviewed local verifier for exact contexts
+      security: [{sessionCookie: [], csrfToken: []}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [contexts, provider, model, excluded]
+              properties:
+                contexts: {type: array, items: {type: object, additionalProperties: true}}
+                provider: {type: string}
+                model: {type: string}
+                excluded: {type: array, items: {type: string}}
+      responses:
+        '200': {description: Selection and reason}
+        default: {$ref: '#/components/responses/ApiError'}
+  /api/ai/role-evidence:
+    get:
+      tags: [Agent]
+      operationId: listRoleEvidence
+      summary: List the owner's supporting-role evidence reviews
+      parameters:
+        - in: query
+          name: scope
+          required: true
+          schema: {type: string, enum: [cliosight, genai]}
+      responses:
+        '200':
+          description: Up to 50 recent reviews for the selected scope
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [reviews]
+                properties:
+                  reviews: {type: array, items: {type: object, additionalProperties: true}}
+        default: {$ref: '#/components/responses/ApiError'}
+    post:
+      tags: [Agent]
+      operationId: submitRoleEvidence
+      summary: Submit non-sensitive synthetic evidence for owner review
+      description: |
+        Requires explicit synthetic-data and Copilot cost confirmation. If the
+        owner has not decided after 24 hours, the worker may send the evidence
+        to Copilot. The application does not enforce a spending limit.
+        Manually submitted evidence is not used for baseline creation or automatic routing.
+        Changing the owner's username or password makes existing reviews
+        inaccessible and prevents pending reviews from running.
+        See api-guide.md for the full evidence shape.
+      security: [{sessionCookie: [], csrfToken: []}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [scope, evidence, confirm_synthetic, confirm_copilot]
+              properties:
+                scope: {type: string, enum: [cliosight, genai]}
+                evidence: {type: object, additionalProperties: true}
+                confirm_synthetic: {type: boolean, enum: [true]}
+                confirm_copilot: {type: boolean, enum: [true]}
+      responses:
+        '201':
+          description: Pending evidence review
+          content:
+            application/json:
+              schema: {type: object, additionalProperties: true}
+        default: {$ref: '#/components/responses/ApiError'}
+  /api/ai/role-evidence/{identifier}:
+    parameters:
+      - in: path
+        name: identifier
+        required: true
+        schema: {type: string}
+    get:
+      tags: [Agent]
+      operationId: getRoleEvidence
+      summary: Inspect the owner's evidence and review results
+      responses:
+        '200':
+          description: Full evidence and review state
+          content:
+            application/json:
+              schema: {type: object, additionalProperties: true}
+        default: {$ref: '#/components/responses/ApiError'}
+    delete:
+      tags: [Agent]
+      operationId: deleteRoleEvidence
+      summary: Delete the owner's evidence and review history
+      security: [{sessionCookie: [], csrfToken: []}]
+      responses:
+        '204': {description: Evidence deleted}
+        default: {$ref: '#/components/responses/ApiError'}
+  /api/ai/role-evidence/{identifier}/review:
+    parameters:
+      - in: path
+        name: identifier
+        required: true
+        schema: {type: string}
+    post:
+      tags: [Agent]
+      operationId: reviewRoleEvidence
+      summary: Record the owner's decision on the displayed evidence
+      security: [{sessionCookie: [], csrfToken: []}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [approved, fingerprint, confirmed]
+              properties:
+                approved: {type: boolean}
+                fingerprint: {type: string}
+                confirmed: {type: boolean, enum: [true]}
+      responses:
+        '200':
+          description: Updated review state
+          content:
+            application/json:
+              schema: {type: object, additionalProperties: true}
+        default: {$ref: '#/components/responses/ApiError'}
+  /api/ai/model-discovery:
+    get:
+      tags: [Agent, AI summaries, Automation]
+      operationId: getAiModelDiscovery
+      summary: Read the background model discovery status
+      description: Only the first registered account may inspect catalog metadata.
+      responses:
+        '200':
+          description: Discovery status and last successful catalog snapshots
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [status, sources]
+                properties:
+                  status: {type: string, enum: [not_run, in_progress, ok, partial, error]}
+                  last_attempt: {type: string, format: date-time}
+                  sources: {type: object, additionalProperties: true}
+        default: {$ref: '#/components/responses/ApiError'}
   /api/ai/model-config:
     get:
       tags: [Agent, AI summaries, Automation]
@@ -1174,6 +1421,55 @@ paths:
           content:
             application/json:
               schema: {$ref: '#/components/schemas/AutomationRunDetail'}
+        default: {$ref: '#/components/responses/ApiError'}
+  /api/automation/genai-reporting:
+    get:
+      tags: [Automation]
+      operationId: readGenAIReportingCapability
+      summary: Verify that the workflow account and A2A reporting origin match
+      responses:
+        '200':
+          description: Local reporting discovery URL
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [agent_card_url]
+                properties:
+                  agent_card_url: {type: string}
+        '403': {description: Reporting is not configured for this account}
+        '409': {description: Workflow and reporting origins do not match}
+        default: {$ref: '#/components/responses/ApiError'}
+  /api/automation/runs/{run_id}/genai-approve:
+    parameters:
+      - {name: run_id, in: path, required: true, schema: {type: integer, minimum: 1}}
+    post:
+      tags: [Automation]
+      operationId: approveGenAICases
+      summary: Approve the exact human-required cases of a paused GenAI step
+      description: Records the signed-in owner and timestamp. Does not resume the run.
+      security:
+        - sessionCookie: []
+          csrfToken: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [step, fingerprint, confirmed]
+              properties:
+                step: {type: string}
+                fingerprint: {type: string, pattern: '^[a-f0-9]{64}$'}
+                confirmed: {type: boolean, enum: [true]}
+      responses:
+        '200':
+          description: Paused run with case approval recorded
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/AutomationRunDetail'}
+        '409': {description: Run is not paused or the displayed cases are stale}
         default: {$ref: '#/components/responses/ApiError'}
   /api/automation/runs/{run_id}/cancel:
     parameters:

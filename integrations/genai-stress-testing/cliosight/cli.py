@@ -105,7 +105,9 @@ def cmd_review_assist(args):
 def cmd_run(args):
     items = adversary.load(args.items)
     records = harness.run(items, langs=getattr(args, "languages", None), temperature=args.temperature, seed=args.seed,
-                          ground_answers=not getattr(args, "blind_answers", False))
+                          ground_answers=not getattr(args, "blind_answers", False),
+                          review_policy=getattr(args, "review_policy", "either"),
+                          review_policies=getattr(args, "review_policies", None))
     archive = harness.save_run(records, args.results)
     print("Wrote %s" % args.results)
     print("Archived completed run to %s" % archive)
@@ -159,7 +161,9 @@ def cmd_fix(args):
         print("Nothing to fix.")
         return
     languages = [lang for lang in LANGS if any(key[1] == lang for key in failed)]
-    after = harness.run(items, fix=True, only=failed, langs=languages, temperature=args.temperature, seed=args.seed)
+    after = harness.run(items, fix=True, only=failed, langs=languages, temperature=args.temperature, seed=args.seed,
+                        review_policy=getattr(args, "review_policy", "either"),
+                        review_policies=getattr(args, "review_policies", None))
     harness.save(after, args.fixed)
     recovered = sum(r["verdict"]["pass"] for r in after)
     print("Recovered %d of %d failing cases with the source rule supplied." % (recovered, len(after)))
@@ -268,6 +272,8 @@ def main(argv=None):
         s = sub.add_parser(name, help=help_)
         s.add_argument("--temperature", type=float, default=0.0)
         s.add_argument("--seed", type=int, default=0)
+        s.add_argument("--review-policy", choices=adversary.REVIEW_POLICIES, default="either",
+                       help="require human, AI, or either review for each selected language")
         if name == "run":
             s.add_argument("--languages", nargs="+", choices=list(LANGS), help="run only selected reviewed languages")
             s.add_argument("--blind-answers", action="store_true", help="omit the source rule from baseline answer tasks")

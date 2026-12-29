@@ -6,7 +6,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-import mysql_storage
+from cliosight_app.data import mysql_storage
 import pandas as pd
 from werkzeug.serving import make_server
 
@@ -47,7 +47,7 @@ class MySQLIntegrationTests(unittest.TestCase):
     def account(self, client, username):
         self.post(client, "/register", {"username": username, "password": "password123"})
         response = self.post(client, "/login", {"username": username, "password": "password123"})
-        self.assertIn(b"<h1>Reports</h1>", response.data)
+        self.assertIn(b"<h1>Data Analysis</h1>", response.data)
 
     def upload(self, client):
         response = self.post(client, "/datasets", {
@@ -152,7 +152,7 @@ class MySQLIntegrationTests(unittest.TestCase):
             original_create(instance, key, columns, rows)
             created_keys.append(key)
 
-        with patch("mysql_storage.create", side_effect=fail_third):
+        with patch('cliosight_app.data.mysql_storage.create', side_effect=fail_third):
             failed = self.client.post(path, headers=headers, json={"name": "Failure"})
         self.assertEqual(failed.status_code, 503)
         self.assertEqual(len(self.client.get("/api/datasets").get_json()["datasets"]), original_count)

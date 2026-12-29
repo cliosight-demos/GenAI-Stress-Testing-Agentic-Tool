@@ -206,6 +206,22 @@ def _report_metrics(payload):
     return {key: 1 if key == "schema_version" else payload[key] for key in REQUIRED_METRIC_FIELDS}
 
 
+def baseline_report_label(payload):
+    records = payload.get("records")
+    if not isinstance(records, list) or not records:
+        return None
+    split = None
+    for record in records:
+        spec = record.get("case_spec") if isinstance(record, dict) else None
+        if not isinstance(spec, dict) or spec.get("baseline_tag") != "baseline-creation":
+            return None
+        current = spec.get("baseline_split")
+        if current not in ("development", "held-out") or (split is not None and current != split):
+            return None
+        split = current
+    return "Baseline - " + split.capitalize()
+
+
 def _format_number(value):
     if type(value) is int:
         return str(value)
@@ -442,8 +458,9 @@ def render_report(payload, historical_comparison=None):
     )
     mean_latency = "%s ms" % payload["mean_latency_ms"] if count else "unavailable"
     p95_latency = "%s ms" % payload["p95_latency_ms"] if count else "unavailable"
+    label = baseline_report_label(payload)
     report = (
-        "# GenAI stress-test report\n\n"
+        "# %sGenAI stress-test report\n\n"
         "- Run: `%s`\n"
         "- Period: %s to %s\n"
         "- Workload: `%s`\n"
@@ -455,6 +472,7 @@ def render_report(payload, historical_comparison=None):
         "- P95 target-call wall time: %s\n"
         "- Token usage: %s\n"
     ) % (
+        (label + " - ") if label else "",
         payload["run_id"],
         payload["period_start"],
         payload["period_end"],
@@ -571,7 +589,7 @@ def _insert_or_get_task(database_path, owner_id, payload):
             raise TaskCapacityError("Report storage capacity reached")
         metrics = _report_metrics(payload)
         comparison = None if payload["schema_version"] == 3 else _historical_comparison(connection, owner_id, metrics)
-        artifact = render_report(metrics, comparison)
+        artifact = render_report(payload, comparison)
         task_id = str(uuid.uuid4())
         created_at = datetime.now(timezone.utc).isoformat()
         connection.execute(

@@ -10,7 +10,7 @@ import pandas as pd
 import requests
 from werkzeug.serving import make_server
 
-import ml_storage
+from cliosight_app.data import ml_storage
 from app import app, init_db
 from automation_worker import Worker
 from cliosight_client import CliosightClient

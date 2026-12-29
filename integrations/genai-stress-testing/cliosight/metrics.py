@@ -91,6 +91,22 @@ def build_run_document(records):
     latencies = sorted(record["latency_ms"] for record in records)
     completed = max(datetime.fromisoformat(record["completed_at"]) for record in records)
     day = completed.date().isoformat()
+    report_records = []
+    for record in records:
+        if (record["kind"] == "answer" and isinstance(record.get("case_spec"), dict)
+                and record["case_spec"].get("baseline_tag") == "baseline-creation"):
+            record = dict(record)
+            review = record.get("human_language_review")
+            response_fingerprint = hashlib.sha256(
+                json.dumps(record.get("response"), sort_keys=True, ensure_ascii=True).encode()
+            ).hexdigest()
+            record["human_reviewed"] = (
+                isinstance(review, dict)
+                and type(review.get("approved")) is bool
+                and review.get("response_fingerprint") == response_fingerprint
+            )
+            record["reviewer_flagged_for_human_review"] = record["verdict"].get("disputed") is True
+        report_records.append(record)
     return reporting.validate_payload({
         "schema_version": 3,
         "run_id": records[0]["run_id"],
@@ -103,5 +119,5 @@ def build_run_document(records):
         "mean_latency_ms": sum(latencies) / len(latencies),
         "p95_latency_ms": latencies[math.ceil(0.95 * len(latencies)) - 1],
         "token_usage": None,
-        "records": records,
+        "records": report_records,
     })

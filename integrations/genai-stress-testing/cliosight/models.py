@@ -161,7 +161,7 @@ def apply_config(data):
             for role, selection in validate_config(data).items()}
 
 
-def local_models():
+def local_model_entries():
     base = os.environ.get("OLLAMA_BASE_URL", "http://127.0.0.1:11434").rstrip("/")
     try:
         parsed = urlsplit(base)
@@ -179,13 +179,20 @@ def local_models():
         raise ConfigError("Cannot load local Ollama models: %s" % exc) from exc
     if not isinstance(data, dict) or not isinstance(data.get("models"), list):
         raise ConfigError("Invalid local Ollama model list")
-    names = []
+    entries = []
     for item in data["models"]:
         if not isinstance(item, dict) or not isinstance(item.get("name"), str):
             raise ConfigError("Invalid local Ollama model entry")
         if not item.get("remote_host") and not item.get("remote_model"):
-            names.append(item["name"])
-    return sorted(set(names), key=str.casefold)
+            digest = item.get("digest")
+            if digest is not None and not isinstance(digest, str):
+                raise ConfigError("Invalid local Ollama model digest")
+            entries.append({"name": item["name"], "digest": digest})
+    return entries
+
+
+def local_models():
+    return sorted({item["name"] for item in local_model_entries()}, key=str.casefold)
 
 
 def save_config(data, path):

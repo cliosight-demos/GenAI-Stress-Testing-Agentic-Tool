@@ -3,7 +3,7 @@ import os
 import unittest
 from unittest.mock import MagicMock, patch
 
-from automation_config import DraftGenerationError, generate_config_draft, validate_config
+from cliosight_app.automation.automation_config import DraftGenerationError, generate_config_draft, validate_config
 
 
 class AutomationConfigGenerationTests(unittest.TestCase):
@@ -29,7 +29,7 @@ class AutomationConfigGenerationTests(unittest.TestCase):
         http.post.return_value = generated
 
         with patch.dict(os.environ, {"CLIOSIGHT_OLLAMA_MODEL": "fixture:1b"}), \
-                patch("automation_config.requests.Session") as session_factory:
+                patch('cliosight_app.automation.automation_config.requests.Session') as session_factory:
             session_factory.return_value.__enter__.return_value = http
             draft = generate_config_draft("trigger", "Track contact stage changes.")
 
@@ -47,7 +47,7 @@ class AutomationConfigGenerationTests(unittest.TestCase):
         http.get.return_value = tags
 
         with patch.dict(os.environ, {"CLIOSIGHT_OLLAMA_MODEL": "missing:1b"}), \
-                patch("automation_config.requests.Session") as session_factory:
+                patch('cliosight_app.automation.automation_config.requests.Session') as session_factory:
             session_factory.return_value.__enter__.return_value = http
             with self.assertRaisesRegex(DraftGenerationError, "No automatic model downloads"):
                 generate_config_draft("trigger", "Track contact stage changes.")
@@ -72,7 +72,7 @@ class AutomationConfigGenerationTests(unittest.TestCase):
         http.post.return_value = generated
 
         with patch.dict(os.environ, {"CLIOSIGHT_OLLAMA_MODEL": "fixture:1b"}), \
-                patch("automation_config.requests.Session") as session_factory:
+                patch('cliosight_app.automation.automation_config.requests.Session') as session_factory:
             session_factory.return_value.__enter__.return_value = http
             draft = generate_config_draft("job", "Prepare machine-learning splits.")
 

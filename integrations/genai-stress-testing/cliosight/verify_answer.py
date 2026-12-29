@@ -93,7 +93,8 @@ def apply_number_gate(verdict, answer, facts, rule_text):
 def merge_dispute(primary, second):
     """A second model may flag a disagreement. It cannot turn a failure into a pass."""
     merged = dict(primary)
-    merged["dispute"] = {"pass": bool(second.get("pass")), "detail": second.get("detail", "")}
+    merged["primary"] = dict(primary)
+    merged["dispute"] = dict(second)
     if bool(primary.get("pass")) != bool(second.get("pass")):
         merged["disputed"] = True
         merged["pass"] = False

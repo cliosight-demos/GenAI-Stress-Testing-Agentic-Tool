@@ -15,19 +15,28 @@ import pandas as pd
 import requests
 from jsonschema import Draft202012Validator
 
-import summarization
-import external_api
-import account_integrity
-import stress_daily
-from automation_mail import ADDRESS_PATTERN, send_summary_email, send_table_email
+from cliosight_app.ai import summarization
+from cliosight_app.data import external_api
+from cliosight_app.accounts import account_integrity
+from cliosight_app.genai import stress_daily
+from cliosight_app.genai import stress_aggregate
+from cliosight_app.genai import stress_pipeline
+from cliosight_app.automation.automation_mail import ADDRESS_PATTERN, send_summary_email, send_table_email
 from data_preparation import prepare_ml_splits, prepare_rows, quality_summary
 
 
 COLUMNS = {"type": "array", "uniqueItems": True, "maxItems": 20,
            "items": {"type": "string", "minLength": 1}}
 PARAMETERS = {
-    "daily_easy_target": {"model": {"enum": list(stress_daily.TARGETS)}},
+    "genai_pipeline": stress_pipeline.PARAMETERS,
+    "daily_easy_target": {
+        "model": {"enum": list(stress_daily.TARGETS)},
+        "review_policy": {"enum": ["either", "human", "ai"]},
+    },
     "daily_easy_report": {},
+    "summarize_genai_day": {
+        "day": {"type": "string", "pattern": "^\\d{4}-\\d{2}-\\d{2}$"},
+    },
     "check_integrity": {
         "checks": {"type": "array", "minItems": 1, "uniqueItems": True,
                    "items": {"enum": list(account_integrity.CHECKS)}},
@@ -119,8 +128,10 @@ PARAMETERS = {
     },
 }
 REQUIRED = {
+    "genai_pipeline": [name for name in stress_pipeline.PARAMETERS if name != "dual_copilot_review"],
     "daily_easy_target": ["model"],
     "daily_easy_report": [],
+    "summarize_genai_day": [],
     "check_integrity": ["checks"],
     "backup_account_database": [],
     "read_report": [], "read_dataset": [], "import_external_api": ["url"], "clean": [],
@@ -138,8 +149,10 @@ REQUIRED = {
     "summarize_table": [], "summarize_rows": [],
 }
 INPUTS = {
+    "genai_pipeline": {"allow_copilot"},
     "daily_easy_target": set(),
     "daily_easy_report": {f"target_{index}" for index in range(len(stress_daily.TARGETS))},
+    "summarize_genai_day": {"table"},
     "check_integrity": set(),
     "backup_account_database": set(),
     "read_report": {"report"}, "read_dataset": {"dataset_id"}, "import_external_api": set(),
@@ -156,8 +169,10 @@ INPUTS = {
     "summarize_table": {"table"}, "summarize_rows": {"table"},
 }
 OUTPUTS = {
+    "genai_pipeline": {"runs"},
     "daily_easy_target": {"responses"},
     "daily_easy_report": {"table", "report"},
+    "summarize_genai_day": {"table"},
     "check_integrity": {"result"},
     "backup_account_database": {"backup", "verification"},
     "read_report": {"table"}, "read_dataset": {"table"}, "import_external_api": {"table"},
@@ -179,6 +194,25 @@ def validate_parameters(operation: str, parameters: dict) -> None:
     schema = {"type": "object", "additionalProperties": False,
               "required": REQUIRED[operation], "properties": PARAMETERS[operation]}
     Draft202012Validator(schema).validate(parameters)
+    if operation == "genai_pipeline":
+        if set(parameters["review_policies"]) != set(parameters["languages"]):
+            raise ValueError("Provide exactly one review policy per selected language.")
+        expected = "ollama" if parameters["difficulty"] == "easy" else "copilot"
+        dual = parameters.get("dual_copilot_review", False)
+        if dual:
+            reviewers = [parameters["roles"][role] for role in ("verifier", "dispute")]
+            if any(choice["provider"] != "copilot" or choice["model"] == "auto" for choice in reviewers) \
+                    or reviewers[0]["model"] == reviewers[1]["model"]:
+                raise ValueError("Dual review requires two distinct named Copilot answer reviewers.")
+            if expected == "copilot" and set(parameters["targets"]) & {choice["model"] for choice in reviewers}:
+                raise ValueError("A target cannot review its own answers.")
+        for role, choice in parameters["roles"].items():
+            if dual and role in ("verifier", "dispute"):
+                continue
+            if role == "dispute" and choice == {"provider": "off", "model": "off"}:
+                continue
+            if choice["provider"] != expected:
+                raise ValueError(f"{parameters['difficulty']} requires {expected} for {role}.")
     if operation == "save_report" and not parameters["name"].strip():
         raise ValueError("Report name must not be blank.")
     if operation == "send_email" and not parameters["subject"].strip():
@@ -644,8 +678,11 @@ def build_receivables(frame: pd.DataFrame, parameters: dict) -> tuple:
 
 def execute_job(operation: str, inputs: dict, parameters: dict, store: ArtifactStore,
                 client: Any, step: str, run_id: str) -> dict:
+    if operation == "genai_pipeline":
+        return stress_pipeline.execute(parameters, inputs, store, client, step)
     if operation == "daily_easy_target":
-        return {"responses": stress_daily.run_target(parameters["model"], store, step)}
+        return {"responses": stress_daily.run_target(
+            parameters["model"], store, step, parameters.get("review_policy", "either"))}
     if operation == "daily_easy_report":
         return stress_daily.create_report(inputs, store, client, step)
     if operation == "check_integrity":
@@ -667,6 +704,9 @@ def execute_job(operation: str, inputs: dict, parameters: dict, store: ArtifactS
     if operation == "fit_prepared_classifier":
         return fit_prepared_classifier(inputs, parameters, store, step)
     frame = store.read_table(inputs["table"])
+    if operation == "summarize_genai_day":
+        return {"table": store.write_table(
+            step + ".csv", stress_aggregate.summarize(frame, parameters.get("day")))}
     if operation == "clean":
         rows, summary = prepare_rows(list(frame.columns), frame.values.tolist(), parameters)
         return {"table": store.write_table(step + ".csv", pd.DataFrame(rows, columns=frame.columns)),

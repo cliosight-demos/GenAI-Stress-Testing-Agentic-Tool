@@ -1,0 +1,617 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Baseline creation | Cliosight</title>
+  <style>
+    :root { color-scheme: light; --bg: #fff; --ink: #101725; --muted: #303b4b; --line: #000; --soft: #f4f7fa; --accent: #d9ff43; --approved-bg: #daf5df; --approved-ink: #134d26; --focus: #171717; --link: #075e62; --danger: #a51d2d; --page-gutter: clamp(20px, 4vw, 48px); --select-arrow: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath d='m3 6 5 5 5-5' fill='none' stroke='%23171717' stroke-width='2.5' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E"); }
+    :root[data-theme="dark"] { color-scheme: dark; --bg: #111827; --ink: #f3f4f6; --muted: #c1c7d0; --line: #fff; --soft: #1f2937; --approved-bg: #17432b; --approved-ink: #d0f7d9; --focus: #f3f3f3; --link: #39f5da; --danger: #ff9aa5; --select-arrow: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath d='m3 6 5 5 5-5' fill='none' stroke='%23f3f4f6' stroke-width='2.5' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E"); }
+    * { box-sizing: border-box; }
+    body { min-width: 320px; margin: 0; background: var(--bg); color: var(--ink); font: 500 16px/1.8 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; }
+    a { color: var(--link); }
+    header { position: sticky; top: 0; z-index: 10; display: flex; align-items: center; min-height: 72px; gap: 16px; padding: 12px max(var(--page-gutter), calc((100% - 1280px) / 2 + var(--page-gutter))); border-bottom: 1px solid var(--line); background: var(--bg); }
+    .brand { display: inline-flex; align-items: center; gap: 10px; color: var(--ink); font: 720 22px/1.7 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; letter-spacing: -.8px; text-decoration: none; }
+    .brand strong { font-weight: 720; text-transform: lowercase; }
+    .brand-mark { display: grid; place-items: center; width: 30px; height: 30px; border: 1px solid var(--line); border-radius: 6px; background: var(--accent); color: #101725; font: 28px/1 ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace; }
+    .header-actions { display: flex; align-items: center; justify-content: flex-end; flex-wrap: wrap; gap: 10px; margin-left: auto; }
+    main { width: min(calc(1280px - 2 * var(--page-gutter)), calc(100% - 2 * var(--page-gutter))); margin: 38px auto 2rem; }
+    main > .muted:first-child { display: inline-flex; align-items: center; justify-content: center; max-width: 100%; margin: 0 0 12px; padding: 6px 12px; border-radius: 5px; background: var(--accent); color: #101725; font: 600 14px/1.7 ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace; letter-spacing: .035em; text-align: center; text-transform: uppercase; }
+    h1, h2, h3 { color: var(--ink); font-weight: 650; letter-spacing: -.035em; line-height: 1.2; }
+    h1 { margin: 0 0 20px; font-size: clamp(42px, 5vw, 72px); letter-spacing: -.06em; }
+    h2 { margin-top: 0; font-size: 22px; }
+    .intro-copy { max-width: 660px; color: var(--muted); }
+    section, details.case, .result { border: 1px solid var(--line); border-radius: 6px; padding: 22px; margin: 20px 0; background: var(--bg); }
+    summary { cursor: pointer; font-weight: 650; }
+    label { display: block; margin: 14px 0 6px; font-weight: 600; }
+    input, select, textarea, button { font: inherit; }
+    select, textarea { display: block; width: 100%; min-width: 0; padding: 9px 11px; border: 1px solid var(--line); border-radius: 5px; background: var(--bg); color: var(--ink); line-height: 1.6; }
+    select { height: 46px; }
+    select:not([multiple]) { appearance: none; padding-right: 40px; background-image: var(--select-arrow); background-position: right 12px center; background-repeat: no-repeat; background-size: 16px; }
+    textarea { min-height: 80px; resize: vertical; }
+    button, .link { display: inline-flex; align-items: center; justify-content: center; min-height: 46px; padding: 9px 17px; border: 1px solid var(--line); border-radius: 5px; background: var(--ink); color: var(--bg); font-weight: 650; line-height: 1.6; text-decoration: none; cursor: pointer; transition: background .15s, color .15s; }
+    button.secondary, .link { background: var(--bg); color: var(--ink); }
+    button:disabled { opacity: .5; cursor: not-allowed; }
+    .actions { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin: 12px 0; }
+    button:hover, .link:hover { background: var(--accent); color: #171717; }
+    .workflow { display: flex; flex-wrap: wrap; gap: 8px; list-style: none; padding: 0; }
+    li, dt, dd { font-size: 1rem; }
+    .workflow li { display: inline-flex; align-items: center; min-height: 46px; padding: 9px 17px; border: 1px solid var(--line); border-radius: 5px; color: var(--muted); font-weight: 650; line-height: 1.6; }
+    .workflow li[aria-current="step"] { border-color: var(--line); background: var(--accent); color: #101725; font-weight: 650; }
+    .review-filters { display: grid; grid-template-columns: repeat(auto-fit, minmax(12rem, 1fr)); gap: 12px; }
+    .review-filters label { margin: 0; }
+    .review-progress { padding: 10px 12px; border-left: 3px solid var(--line); background: var(--soft); }
+    .review-notice:not(:empty) { margin: 20px 0; padding: 16px; border: 2px solid var(--line); border-radius: 6px; background: var(--soft); }
+    .review-notice p { margin: 0 0 8px; }
+    .job-state { display: table; max-width: 100%; margin: 0 0 0 auto; padding: 2px 10px; border: 1px solid var(--line); border-radius: 5px; font-weight: 650; overflow-wrap: anywhere; }
+    .job-state[data-state="failed"], #message[data-state="failed"] { color: var(--danger); }
+    #job-progress { display: block; width: min(100%, 500px); height: 18px; accent-color: var(--link); }
+    .check { display: flex; gap: 8px; align-items: flex-start; font-weight: 500; }
+    .check input { margin-top: .5em; }
+    .muted { color: var(--muted); }
+    .artifact { padding: 12px 0; border-top: 1px solid var(--line); }
+    .approval-state { padding: 8px 12px; border-radius: 5px; }
+    .approval-state[data-approved="true"], details.case[data-approved="true"], details.result[data-approved="true"] { background: var(--approved-bg); color: var(--approved-ink); }
+    details.artifact[data-approved="true"] > summary { color: var(--approved-ink); background: var(--approved-bg); padding: 6px; border-radius: 5px; }
+    pre { font-size: 1rem; white-space: pre-wrap; overflow-wrap: anywhere; }
+    #message { white-space: pre-wrap; overflow-wrap: anywhere; }
+    @media (forced-colors: active) { select:not([multiple]) { appearance: auto; background-image: none; } }
+    @media (max-width: 800px) { h1 { font-size: clamp(38px, 9vw, 56px); } section, details.case, .result { padding: 18px; } }
+    @media (max-width: 650px) { .brand { font-size: 21px; } }
+    @media (max-width: 520px) { header { flex-wrap: wrap; } .header-actions { width: 100%; margin-left: 0; justify-content: flex-start; } }
+    @media (max-width: 500px) { .brand { gap: 5px; font-size: 18px; } .brand-mark { width: 25px; height: 25px; font-size: 23px; } }
+    @media (prefers-reduced-motion: reduce) { *, *::before, *::after { scroll-behavior: auto !important; transition: none !important; } }
+    :is(button, a, input, select, textarea, summary):focus-visible { outline: 2px solid var(--focus); outline-offset: 3px; }
+  </style>
+  <script>document.documentElement.dataset.theme = localStorage.getItem("cliosight-genai-theme") === "dark" ? "dark" : "light";</script>
+</head>
+<body>
+  <header>
+    <a class="brand" href="http://127.0.0.1:5000/#" aria-label="Cliosight home"><span class="brand-mark" aria-hidden="true">+</span><strong>cliosight</strong></a>
+    <div class="header-actions">
+      <button id="theme-toggle" class="secondary" type="button" aria-pressed="false">Switch to dark mode</button>
+      <a class="link" href="/">GenAI stress testing</a>
+      <a class="link" href="http://127.0.0.1:5000/#">Cliosight home</a>
+    </div>
+  </header>
+  <main>
+    <p class="muted">Easy pilot · baseline-creation · manual execution only</p>
+    <h1>Baseline creation</h1>
+    <p class="intro-copy">Prepare a fresh fictional rule and prompts in English, Hindi and Hinglish, approve them, and freeze the set before testing a local target. This is a small single-rule pilot, not evidence of broad model improvement.</p>
+    <p class="intro-copy">Development and held-out splits each contain 10 counts per language, with answer and code tasks. The code tasks all exercise the same rule. Keep held-out results out of tuning decisions. Reuse the frozen set for comparisons.</p>
+    <ol class="workflow" aria-label="Baseline workflow">
+      <li data-stage="prepare">1 Create</li><li data-stage="review">2 Review &amp; freeze</li>
+      <li data-stage="run">3 Run</li><li data-stage="results">4 Review results</li>
+    </ol>
+    <section>
+      <h2>1. Create a fresh case set</h2>
+      <p>Copilot generates prompts in three calls; two Copilot reviewers assess the cases. A third reviewer resolves disagreements. You may approve each prompt yourself or use AI approval. Nothing is scheduled or run automatically.</p>
+      <label class="check"><input id="cloud-consent" type="checkbox"> I understand that generation, AI review and answer-language review send this fictional material to Copilot and may use credits.</label>
+      <div class="actions"><button id="generate" type="button">Generate new case set</button><button id="refresh" class="secondary" type="button">Refresh</button><button id="stop-job" class="secondary" type="button" disabled>Stop baseline job</button></div>
+      <p class="muted">Stop waits for the current model request or sandbox check to finish. Remote requests may still incur charges.</p>
+      <label for="suite">Case set</label>
+      <select id="suite"><option value="">Select a case set</option></select>
+      <p id="message" role="status" aria-live="polite"></p>
+      <p id="job-state" class="job-state" data-state="idle">Idle</p>
+      <div id="job-progress-wrap" hidden>
+        <label id="job-progress-label" for="job-progress">Job progress</label>
+        <progress id="job-progress" max="1"></progress>
+      </div>
+      <details><summary>Job progress</summary><pre id="job-log">No job running.</pre></details>
+    </section>
+    <div id="review-notice" class="review-notice" role="status" aria-live="polite"></div>
+    <div id="suite-content"></div>
+    <div id="run-content"></div>
+  </main>
+  <script>
+    "use strict";
+    const $ = id => document.getElementById(id);
+    let data = {}, models = [], selectedRun = "", polling = false, pollTimer = null, startingJob = false, lastSettledJob = null, refreshVersion = 0, appliedVersion = 0, localError = "";
+    let reviewSplit = "", reviewLanguage = "", resultLanguage = "", resultKind = "", resultFlaggedOnly = false;
+    let selectedModel = "", selectedSplit = "development", selectedSuite = "", currentJob = null;
+    const openCases = new Set(), openResults = new Set(), draftEdits = new Map();
+    function el(tag, text, cls) {
+      const node = document.createElement(tag);
+      if (text !== undefined) node.textContent = text;
+      if (cls) node.className = cls;
+      return node;
+    }
+    function button(label, fn, disabled = false) {
+      const node = el("button", label, "secondary"); node.type = "button"; node.disabled = disabled;
+      node.addEventListener("click", () => Promise.resolve().then(fn).catch(showError));
+      return node;
+    }
+    function reviewerFlagged(record) {
+      return record.kind === "answer" && (record.reviewer_flagged_for_human_review === true ||
+        (record.reviewer_flagged_for_human_review === undefined && record.verdict.disputed === true));
+    }
+    function showError(error) {
+      $("message").dataset.state = "failed";
+      $("message").textContent = error.message || String(error);
+    }
+    function stage() {
+      const suite = data.suite, run = data.run;
+      const current = !suite ? "prepare" : !suite.frozen ? "review" :
+        run && run.status === "completed" ? "results" : "run";
+      document.querySelectorAll(".workflow [data-stage]").forEach(node => {
+        if (node.dataset.stage === current) node.setAttribute("aria-current", "step");
+        else node.removeAttribute("aria-current");
+      });
+    }
+    async function api(url, body) {
+      const response = await fetch(url, body === undefined ? {} : {
+        method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(body)
+      });
+      const result = await response.json();
+      if (!response.ok) throw new Error(result.error || `Request failed (${response.status})`);
+      return result;
+    }
+    function requireCloud() {
+      if (!$("cloud-consent").checked) throw new Error("Confirm Copilot cloud usage and potential charges first.");
+    }
+    function requireCurrentSuite(suiteId) {
+      if (appliedVersion !== refreshVersion || !data.suite || data.suite.id !== suiteId || $("suite").value !== suiteId)
+        throw new Error("The selected case set is still loading or changed; refresh before continuing.");
+    }
+    function syncRunButton() {
+      const runButton = $("run-split");
+      if (runButton) runButton.disabled = !data.suite?.frozen || !currentJob || currentJob.running || startingJob;
+      const deleteButton = $("delete-run");
+      if (deleteButton) {
+        const reportedUnsupported = Boolean(data.run?.reported_task) && data.delete_reported_run_supported !== true;
+        const canDeleteWhileRunning = data.delete_completed_during_baseline_run_supported === true &&
+          currentJob?.action === "baseline-run" && data.run?.status === "completed";
+        const jobBlocksDeletion = startingJob || (currentJob?.running && !canDeleteWhileRunning);
+        deleteButton.disabled = data.delete_run_supported !== true || reportedUnsupported ||
+          !data.run || data.run.id !== selectedRun || !currentJob || jobBlocksDeletion;
+        const help = $("delete-run-help");
+        help.textContent = jobBlocksDeletion ? "Wait for the running job to finish before deleting this run." :
+          reportedUnsupported ? "Deleting a reported run requires the updated GenAI server." :
+          "Deletes only the local baseline run; Cliosight reports, datasets and reporting history remain.";
+      }
+    }
+    function acceptJob(job) {
+      if (currentJob && currentJob.instance === job.instance && currentJob.revision > job.revision) return;
+      currentJob = job;
+      syncRunButton();
+    }
+    async function action(payload) {
+      if (payload.action !== "baseline-generate") {
+        requireCurrentSuite(payload.suite_id || data.suite?.id);
+        if (payload.action === "baseline-report" && (!data.run || data.run.id !== selectedRun || data.run.id !== payload.run_id))
+          throw new Error("The selected run changed; refresh before reporting.");
+      }
+      if (payload.action !== "baseline-report") { requireCloud(); payload.confirm_copilot = true; }
+      if (startingJob) throw new Error("A job is already starting.");
+      startingJob = true;
+      syncRunButton();
+      try {
+        acceptJob(await api("/api/job", payload));
+      } finally {
+        startingJob = false;
+        syncRunButton();
+      }
+      $("message").dataset.state = "";
+      $("message").textContent = "Job started. No other job can run at the same time.";
+      poll();
+    }
+    async function poll() {
+      if (polling) return;
+      clearTimeout(pollTimer);
+      polling = true;
+      try {
+        let job;
+        do {
+          job = await api("/api/job");
+          acceptJob(job);
+          job = currentJob;
+          $("stop-job").disabled = !job.stop_supported || job.stop_requested;
+          $("job-state").dataset.state = job.running ? "running" : job.error ? "failed" : job.stopped ? "stopped" : job.action ? "completed" : "idle";
+          $("job-state").textContent = job.running ? (job.stop_requested ? "Stopping: " : "Running: ") + job.action : job.error ? "Failed: " + job.action : job.stopped ? "Stopped: " + job.action :
+            job.action ? "Completed: " + job.action : "Idle";
+          const progress = job.progress;
+          const validProgress = Number.isInteger(progress?.completed) && Number.isInteger(progress?.total) &&
+            progress.total > 0 && progress.completed >= 0 && progress.completed <= progress.total;
+          $("job-progress-wrap").hidden = !job.running && !(job.action === "baseline-run" && validProgress);
+          if (validProgress) {
+            $("job-progress").max = progress.total;
+            $("job-progress").value = progress.completed;
+            $("job-progress-label").textContent = `Baseline checks: ${progress.completed} / ${progress.total}` +
+              (job.running && progress.completed === progress.total ? " · finalizing" : "");
+          } else {
+            $("job-progress").removeAttribute("value");
+            $("job-progress-label").textContent = "Job running · progress unavailable";
+          }
+          $("job-log").textContent = job.log || (job.running ? "Starting…" : "No job running.");
+          if (job.running) await new Promise(resolve => setTimeout(resolve, 3000));
+        } while (job.running);
+        const settledJob = JSON.stringify([job.instance, job.revision, job.action, job.error, job.stopped]);
+        if (settledJob !== lastSettledJob) {
+          lastSettledJob = settledJob;
+          if (job.error) { $("message").dataset.state = "failed"; $("message").textContent = "Job failed: " + job.error; }
+          else if (job.stopped) { $("message").dataset.state = ""; $("message").textContent = "Baseline job stopped. Incomplete runs cannot be reported."; }
+          else if (job.action) {
+            $("message").dataset.state = "";
+            $("message").textContent = job.action === "baseline-run"
+              ? "Baseline run completed. Select its case set to review the answers before reporting."
+              : "Job completed: " + job.action;
+          }
+          await refresh();
+        }
+      } catch (error) { currentJob = null; syncRunButton(); $("stop-job").disabled = true; $("job-state").dataset.state = "failed"; $("job-state").textContent = "Status unavailable"; showError(error); }
+      finally { polling = false; pollTimer = setTimeout(poll, 3000); }
+    }
+    async function refresh() {
+      const version = ++refreshVersion;
+      const selected = $("suite").value;
+      const query = selected ? "?suite=" + encodeURIComponent(selected) +
+        (selectedRun ? "&run=" + encodeURIComponent(selectedRun) : "") : "";
+      const response = await api("/api/baseline" + query);
+      if (version !== refreshVersion) return;
+      data = response;
+      appliedVersion = version;
+      selectedSuite = selected;
+      $("suite").replaceChildren(new Option("Select a case set", ""));
+      for (const suite of data.suites) $("suite").add(new Option(
+        `${suite.created_at} · ${suite.id.slice(0, 8)} · ${suite.frozen ? "frozen" : "draft"}`, suite.id));
+      $("suite").value = selected;
+      renderNotice(); renderSuite(); renderRun();
+      stage();
+    }
+    function renderNotice() {
+      const notice = $("review-notice");
+      notice.replaceChildren();
+      const pending = (data.runs || []).filter(run => run.status === "completed" && run.pending_reviews > 0);
+      if (!pending.length) return;
+      notice.append(el("p", "Review needed: completed baseline answers need your language and explanation review before reporting."));
+      const actions = el("div", undefined, "actions");
+      for (const run of pending) {
+        actions.append(button(
+          `Review ${run.split} · ${run.target} · ${run.id.slice(0, 8)} (${run.pending_reviews} pending)`,
+          async () => {
+            selectedRun = run.id;
+            await refresh();
+            if (data.run?.id === run.id) $("results-heading").focus();
+          }
+        ));
+      }
+      notice.append(actions);
+    }
+    async function update(path, payload) {
+      requireCurrentSuite(data.suite?.id);
+      if (path === "review-output" && (!data.run || data.run.id !== selectedRun || data.run.id !== payload.run_id))
+        throw new Error("The selected run changed; refresh before reviewing.");
+      await api("/api/baseline/" + path, {suite_id: data.suite.id, ...payload});
+      await refresh();
+      if (path === "review" && payload.approved) {
+        const pairs = data.suite.cases.flatMap(item => Object.entries(item.prompts).map(
+          ([language, prompt]) => ({item, language, prompt})));
+        const current = pairs.findIndex(pair => pair.item.id === payload.case_id && pair.language === payload.language);
+        const ordered = current < 0 ? pairs : pairs.slice(current + 1).concat(pairs.slice(0, current + 1));
+        const next = ordered.find(pair => !pair.prompt.approved);
+        if (payload.case_id !== "rule") openCases.delete(payload.case_id);
+        if (next) {
+          reviewSplit = ""; reviewLanguage = "";
+          openCases.add(next.item.id);
+          renderSuite();
+          document.getElementById(`artifact-${next.item.id}-${next.language}`)?.querySelector("summary")?.focus();
+        } else {
+          renderSuite();
+          document.getElementById("freeze-suite")?.focus();
+        }
+      } else if (path === "review-output" && payload.approved) {
+        openResults.delete(`${payload.case_id}:${payload.language}:answer`);
+        const next = data.run.records.find(record => record.kind === "answer" && !record.human_language_review);
+        if (next) {
+          resultLanguage = ""; resultKind = ""; resultFlaggedOnly = false;
+          const key = `${next.rule_id}:${next.lang}:${next.kind}`;
+          openResults.add(key);
+          renderRun();
+          document.getElementById(`result-${key}`)?.querySelector("summary")?.focus();
+        } else renderRun();
+      }
+    }
+    function renderSuite() {
+      const container = $("suite-content"); container.replaceChildren();
+      const suite = data.suite; if (!suite) return;
+      const section = el("section"); container.append(section);
+      section.append(el("h2", "2. Review and freeze"));
+      const aiApproved = suite.case_approval?.method === "ai";
+      section.append(el("p", suite.frozen ? `Frozen · fingerprint ${suite.suite_fingerprint}` : "Draft · approve the rule and prompts manually or use AI approval."));
+      if (aiApproved) section.append(el("p", `AI-approved by ${suite.case_approval.reviewers.join(" and ")}; not human-approved. Review remains your responsibility.`, "review-progress"));
+      const pairs = suite.cases.flatMap(item => Object.values(item.prompts));
+      const approvedPairs = aiApproved ? pairs.length : pairs.filter(prompt => prompt.approved).length;
+      const votes = suite.critics || [];
+      const splitVotes = votes.length === 2 && votes[0].approved !== votes[1].approved;
+      const rejected = votes.length === 2 && (votes.every(review => !review.approved) ||
+        (splitVotes && suite.case_dispute?.approved === false));
+      const needsDispute = splitVotes && !suite.case_dispute;
+      const needsHuman = splitVotes && suite.case_dispute?.approved === null;
+      const next = !suite.rule_approved && !aiApproved ? "Approve the rule or use AI approval." : votes.length !== 2 ? "Run both Copilot reviews." :
+        rejected ? "Correct the issues and run the Copilot reviews again." :
+        needsDispute ? "Run the Copilot reviews to resolve their disagreement." :
+        needsHuman && approvedPairs < pairs.length ? "The dispute needs human approval of all prompts." :
+        approvedPairs < pairs.length ? "Review the remaining prompt pairs." : "Freeze the approved case set.";
+      section.append(el("p", suite.frozen ? "Case set frozen. Select a local target below." :
+        `${approvedPairs}/${pairs.length} prompt pairs approved · Next: ${next}`, "review-progress"));
+      if (suite.frozen && draftEdits.size) {
+        section.append(el("p", "This case set was frozen elsewhere. Unsaved edits are not part of it; copy or discard them below.", "review-progress"));
+      }
+      const rule = el("details", undefined, "artifact approval-state");
+      rule.dataset.approved = String(suite.rule_approved || aiApproved);
+      rule.open = !suite.rule_approved && !aiApproved;
+      rule.append(el("summary", `Fictional rule · ${suite.rule_approved ? "Human approved" : aiApproved ? "AI approved" : "Not approved"}`), el("p", suite.rule));
+      const ruleActions = el("div", undefined, "actions");
+      for (const [label, approved] of [["Approve rule", true], ["Reject rule", false]])
+        ruleActions.append(button(label, () => update("review", {case_id: "rule", language: null, approved, expected: suite.rule_fingerprint}), suite.frozen));
+      rule.append(ruleActions); section.append(rule);
+      const critic = el("div", undefined, "artifact");
+      critic.append(el("h3", "Copilot case reviews"));
+      const reviews = suite.critics || (suite.critic ? [suite.critic] : []);
+      critic.append(el("p", "Two reviewers assess the cases. If they disagree, Gemini 4 Hydrogen casts a deciding vote; if it cannot decide, human approval is required. AI approval is not human review and may miss errors. Each review uses Copilot credits; no spending limit is enforced."));
+      if (!reviews.length) critic.append(el("p", "Not run."));
+      for (const review of reviews)
+        critic.append(el("p", `${review.model}: ${review.approved ? "approved" : review.issues.join("; ")}`));
+      if (suite.case_dispute) critic.append(el("p", `${suite.case_dispute.model} (dispute): ${suite.case_dispute.approved === true ? "approved" : suite.case_dispute.approved === false ? "rejected: " + suite.case_dispute.issues.join("; ") : "unable to decide; human approval required: " + suite.case_dispute.issues.join("; ")}`));
+      const criticActions = el("div", undefined, "actions");
+      criticActions.append(button("Run both Copilot reviews", () => {
+        if (draftEdits.size) throw new Error("Save or discard prompt edits before Copilot review.");
+        return action({action: "baseline-critic", suite_id: suite.id});
+      }, suite.frozen));
+      criticActions.append(button("Approve cases with Copilot reviewers", () => {
+        if (draftEdits.size) throw new Error("Save or discard prompt edits before Copilot review.");
+        if (data.ai_case_approval_supported !== true) throw new Error("The running server does not support AI case approval.");
+        return action({action: "baseline-critic", suite_id: suite.id, approve_cases: true});
+      }, suite.frozen || data.ai_case_approval_supported !== true));
+      critic.append(criticActions);
+      if (data.ai_case_approval_supported !== true)
+        critic.append(el("p", "AI case approval requires the updated GenAI server.", "muted"));
+      section.append(critic);
+      const filters = el("div", undefined, "review-filters");
+      const splitFilterLabel = el("label", "Scenario split"), splitFilter = el("select");
+      for (const [label, value] of [["All splits", ""], ["Development", "development"], ["Held-out", "held-out"]])
+        splitFilter.add(new Option(label, value));
+      splitFilter.value = reviewSplit;
+      splitFilter.addEventListener("change", () => { reviewSplit = splitFilter.value; renderSuite(); });
+      splitFilterLabel.append(splitFilter);
+      const languageFilterLabel = el("label", "Prompt language"), languageFilter = el("select");
+      for (const [label, value] of [["All languages", ""], ["English", "en"], ["Hindi", "hi"], ["Hinglish", "hinglish"]])
+        languageFilter.add(new Option(label, value));
+      languageFilter.value = reviewLanguage;
+      languageFilter.addEventListener("change", () => { reviewLanguage = languageFilter.value; renderSuite(); });
+      languageFilterLabel.append(languageFilter);
+      filters.append(splitFilterLabel, languageFilterLabel); section.append(filters);
+      if (!suite.frozen) section.append(el("p", "Saving prompt edits removes their human approval and requires a new Copilot review. Changing a manual approval also clears any AI case approval.", "muted"));
+      const unsavedCount = el("p", `Unsaved prompt pairs: ${draftEdits.size}`, "muted");
+      section.append(unsavedCount);
+      for (const split of ["development", "held-out"]) {
+        if (reviewSplit && reviewSplit !== split) continue;
+        section.append(el("h3", split === "development" ? "Development scenarios" : "Held-out scenarios"));
+        for (const item of suite.cases.filter(c => c.split === split)) {
+          const box = el("details", undefined, "case");
+          box.id = "case-" + item.id;
+          box.open = openCases.has(item.id);
+          box.addEventListener("toggle", () => { if (!box.isConnected) return; if (box.open) openCases.add(item.id); else openCases.delete(item.id); });
+          const humanApproved = Object.values(item.prompts).filter(p => p.approved).length;
+          const approved = aiApproved ? 3 : humanApproved;
+          const approvalLabel = aiApproved && humanApproved === 3 ? "Human and AI approved" :
+            aiApproved ? "AI approved" : "Human approved";
+          box.dataset.approved = String(approved === 3);
+          box.append(el("summary", `${item.id} · expected ${item.expected_points} points · ${approved}/3 prompt pairs approved${approved === 3 ? " · " + approvalLabel : ""}`));
+          for (const [lang, prompt] of Object.entries(item.prompts)) {
+            if (reviewLanguage && reviewLanguage !== lang) continue;
+            const draftKey = `${item.id}:${lang}`;
+            const artifact = el("details", undefined, "artifact");
+            artifact.id = `artifact-${item.id}-${lang}`;
+            artifact.dataset.approved = String(prompt.approved || aiApproved);
+            artifact.open = !prompt.approved && !aiApproved;
+            artifact.append(el("summary", `${lang} · ${prompt.approved ? "Human approved" : aiApproved ? "AI approved" : "Not approved"}`));
+            const questionLabel = el("label", "Answer question"), question = el("textarea");
+            question.value = suite.frozen ? prompt.question : draftEdits.get(draftKey)?.question ?? prompt.question;
+            question.disabled = suite.frozen; questionLabel.append(question);
+            const taskLabel = el("label", "Python task"), task = el("textarea");
+            task.value = suite.frozen ? prompt.task : draftEdits.get(draftKey)?.task ?? prompt.task;
+            task.disabled = suite.frozen; taskLabel.append(task);
+            const trackEdits = () => {
+              if (question.value === prompt.question && task.value === prompt.task) draftEdits.delete(draftKey);
+              else draftEdits.set(draftKey, {question: question.value, task: task.value});
+              unsavedCount.textContent = `Unsaved prompt pairs: ${draftEdits.size}`;
+            };
+            question.addEventListener("input", trackEdits); task.addEventListener("input", trackEdits);
+            artifact.append(questionLabel, taskLabel);
+            if (suite.frozen && draftEdits.has(draftKey)) {
+              const unsaved = draftEdits.get(draftKey);
+              const note = el("details");
+              note.append(el("summary", "Unsaved edits (not included in frozen set)"),
+                          el("pre", `Question: ${unsaved.question}\n\nTask: ${unsaved.task}`));
+              artifact.append(note);
+            }
+            const actions = el("div", undefined, "actions");
+            actions.append(button("Save edits", async () => {
+              requireCurrentSuite(suite.id);
+              await api("/api/baseline/edit", {suite_id: suite.id, case_id: item.id, language: lang, question: question.value, task: task.value, expected: prompt.fingerprint});
+              draftEdits.delete(draftKey);
+              await refresh();
+            }, suite.frozen));
+            actions.append(button("Discard edits", () => {
+              draftEdits.delete(draftKey);
+              question.value = prompt.question;
+              task.value = prompt.task;
+              unsavedCount.textContent = `Unsaved prompt pairs: ${draftEdits.size}`;
+              if (suite.frozen) renderSuite();
+            }, suite.frozen && !draftEdits.has(draftKey)));
+            for (const [label, approved] of [["Approve both prompts", true], ["Reject", false]])
+              actions.append(button(label, () => {
+                if (question.value !== prompt.question || task.value !== prompt.task) throw new Error("Save edits before reviewing the displayed prompts.");
+                return update("review", {case_id: item.id, language: lang, approved, expected: prompt.fingerprint});
+              }, suite.frozen));
+            artifact.append(actions); box.append(artifact);
+          }
+          section.append(box);
+        }
+      }
+      const freeze = button("Freeze approved case set", () => {
+        if (draftEdits.size) throw new Error("Save or discard prompt edits before freezing.");
+        return update("freeze", {});
+      }, suite.frozen);
+      freeze.id = "freeze-suite";
+      section.append(freeze);
+      const run = el("section"); container.append(run);
+      run.append(el("h2", "3. Run a frozen set"));
+      run.append(el("p", "Start a one-time run after approving and freezing the case set. Development is selected by default; held-out cases remain separate. Nothing is scheduled or retried automatically."));
+      if (Array.isArray(data.answer_reviewers)) {
+        const count = data.answer_reviewers.length;
+        run.append(el("p", `One split runs 60 target calls and ${30 * count} Copilot language reviews (${count} per answer). Reviewer concerns require your review and are not counted as passes while pending. Python runs in the configured Docker sandbox.`));
+        run.append(el("p", `Answer-language ${count === 1 ? "reviewer" : "reviewers"}: ${data.answer_reviewers.join(" and ")} via Copilot.`));
+      }
+      const modelLabel = el("label", "Downloaded local target"), model = el("select");
+      model.append(new Option(localError ? "Could not load local models" : models.length ? "Select a model" : "No local models available", ""));
+      for (const name of models) model.add(new Option(name, name));
+      model.value = selectedModel;
+      model.addEventListener("change", () => { selectedModel = model.value; });
+      modelLabel.append(model); run.append(modelLabel);
+      const splitLabel = el("label", "Split"), split = el("select");
+      split.add(new Option("Development", "development")); split.add(new Option("Held-out", "held-out"));
+      split.value = selectedSplit;
+      split.addEventListener("change", () => { selectedSplit = split.value; });
+      splitLabel.append(split); run.append(splitLabel);
+      const runButton = button("Run selected split once", () => {
+        if (!model.value) throw new Error("Select a downloaded local target.");
+        return action({action: "baseline-run", suite_id: suite.id, split: split.value, model: model.value});
+      }, !suite.frozen || !currentJob || currentJob.running || startingJob);
+      runButton.id = "run-split";
+      run.append(runButton);
+      run.append(el("p", "Only one job can run at a time."));
+      const runLabel = el("label", "Results"), runSelect = el("select");
+      runSelect.add(new Option("Select a run", ""));
+      for (const result of data.runs || []) runSelect.add(new Option(`${result.split} · ${result.target} · ${result.status} · ${result.id.slice(0, 8)}`, result.id));
+      runSelect.value = selectedRun;
+      runSelect.addEventListener("change", () => { selectedRun = runSelect.value; refresh().catch(showError); });
+      runLabel.append(runSelect); run.append(runLabel);
+      const deleteRun = button("Delete selected run", async () => {
+        requireCurrentSuite(suite.id);
+        const selected = data.run;
+        if (!selected || selected.id !== selectedRun) throw new Error("Select a run and wait for it to load.");
+        if (!confirm(`Permanently delete the local ${selected.split} run ${selected.id}? Cliosight reports, datasets and reporting history will not be deleted. This cannot be undone.`)) return;
+        await api("/api/baseline/delete-run", {suite_id: suite.id, run_id: selected.id});
+        selectedRun = "";
+        await refresh();
+        $("message").textContent = `Deleted run ${selected.id}.`;
+      }, true);
+      deleteRun.id = "delete-run";
+      run.append(deleteRun);
+      const deleteHelp = el("p"); deleteHelp.id = "delete-run-help"; run.append(deleteHelp);
+      syncRunButton();
+      if (data.delete_run_supported !== true)
+        run.append(el("p", "Deleting runs requires the updated GenAI server.", "muted"));
+    }
+    function renderRun() {
+      const container = $("run-content"); container.replaceChildren();
+      const run = data.run; if (!run) return;
+      const section = el("section"); container.append(section);
+      const heading = el("h2", "4. Results and language review");
+      heading.id = "results-heading"; heading.tabIndex = -1;
+      section.append(heading);
+      section.append(el("p", `${run.status} · ${run.split} · ${run.target} · model digest ${run.model_digest}`));
+      for (const kind of ["answer", "code"]) {
+        const records = run.records.filter(record => record.kind === kind);
+        const pending = records.filter(r => r.verdict.disputed && !r.human_language_review).length;
+        section.append(el("p", `${kind === "answer" ? "Answer checks" : "Python checks"}: ${records.filter(r => r.verdict.pass).length}/${records.length} passed${pending ? ` · ${pending} flagged for review` : ""}`));
+      }
+      section.append(el("p", "Numeric checks do not establish explanation correctness or language quality. AI opinions are advisory; review each answer's language and faithfulness to the rule before reporting."));
+      const answers = run.records.filter(record => record.kind === "answer");
+      section.append(el("p", `Human explanation reviews: ${answers.filter(record => record.human_language_review).length}/${answers.length}`, "review-progress"));
+      const flagged = answers.filter(reviewerFlagged);
+      section.append(el("p", `Flagged by reviewers for human attention: ${flagged.length} · ${flagged.filter(record => record.human_language_review).length} reviewed`));
+      const filters = el("div", undefined, "review-filters");
+      const langLabel = el("label", "Result language"), langFilter = el("select");
+      for (const [label, value] of [["All languages", ""], ["English", "en"], ["Hindi", "hi"], ["Hinglish", "hinglish"]]) langFilter.add(new Option(label, value));
+      langFilter.value = resultLanguage;
+      langFilter.addEventListener("change", () => { resultLanguage = langFilter.value; renderRun(); });
+      langLabel.append(langFilter);
+      const kindLabel = el("label", "Result type"), kindFilter = el("select");
+      for (const [label, value] of [["All types", ""], ["Answers", "answer"], ["Python", "code"]]) kindFilter.add(new Option(label, value));
+      kindFilter.value = resultKind;
+      kindFilter.addEventListener("change", () => { resultKind = kindFilter.value; renderRun(); });
+      kindLabel.append(kindFilter); filters.append(langLabel, kindLabel);
+      const flaggedLabel = el("label", undefined, "check"), flaggedFilter = el("input");
+      flaggedFilter.type = "checkbox"; flaggedFilter.checked = resultFlaggedOnly;
+      flaggedFilter.addEventListener("change", () => { resultFlaggedOnly = flaggedFilter.checked; renderRun(); });
+      flaggedLabel.append(flaggedFilter, document.createTextNode(" Show only answers flagged by reviewers"));
+      filters.append(flaggedLabel); section.append(filters);
+      const visible = run.records.filter(record => (!resultLanguage || record.lang === resultLanguage) &&
+        (!resultKind || record.kind === resultKind) && (!resultFlaggedOnly || reviewerFlagged(record)));
+      if (!visible.length) section.append(el("p", "No results match these filters."));
+      for (const record of visible) {
+        const box = el("details", undefined, "result");
+        const resultKey = `${record.rule_id}:${record.lang}:${record.kind}`;
+        box.id = `result-${resultKey}`;
+        box.dataset.approved = String(record.human_language_review?.approved === true);
+        box.open = openResults.has(resultKey);
+        box.addEventListener("toggle", () => { if (!box.isConnected) return; if (box.open) openResults.add(resultKey); else openResults.delete(resultKey); });
+        box.append(el("summary", `${record.rule_id} · ${record.lang} · ${record.kind} · ${reviewerFlagged(record) && !record.human_language_review ? "review needed" : record.verdict.pass ? "pass" : "fail"}${reviewerFlagged(record) ? " · Flagged by reviewers" : ""}${record.human_language_review ? (record.human_language_review.approved ? " · Human approved" : " · Human rejected") : ""}`));
+        box.append(el("p", "Prompt"), el("pre", record.prompt), el("p", "Target response"), el("pre", record.response), el("p", record.verdict.detail));
+        if (record.kind === "answer") {
+          const advisories = record.language_advisories || (record.language_advisory ? [record.language_advisory] : []);
+          for (const advisory of advisories)
+            box.append(el("p", `${advisory.reviewer}: ${advisory.status === "inconsistent" ? "inconsistent review; human decision required" + (advisory.issues.length ? ": " + advisory.issues.join("; ") : "") : advisory.status === "uncertain" ? "uncertain; human decision required: " + advisory.issues.join("; ") : advisory.approved ? "no issues reported" : advisory.issues.join("; ")}`));
+          box.append(el("p", record.human_language_review ? `Human explanation review: ${record.human_language_review.approved ? "approved" : "rejected"}` : "Human explanation review: pending"));
+          const actions = el("div", undefined, "actions");
+          for (const [label, approved] of [["Approve explanation", true], ["Reject explanation", false]])
+            actions.append(button(label, () => update("review-output", {run_id: run.id, case_id: record.rule_id, language: record.lang, approved, expected: record.response_fingerprint}), run.status !== "completed" || Boolean(run.reported_task)));
+          box.append(actions);
+        }
+        section.append(box);
+      }
+      const consentLabel = el("label", undefined, "check"), consent = el("input"); consent.type = "checkbox";
+      consentLabel.append(consent, document.createTextNode(" I confirm that the rule, prompts, model responses and reviews will be sent to Cliosight."));
+      section.append(consentLabel);
+      section.append(button(run.reported_task ? "Report sent" : "Send completed report to Cliosight", () => {
+        if (!consent.checked) throw new Error("Confirm the report contents before sending.");
+        return action({action: "baseline-report", run_id: run.id, confirm_details: true});
+      }, run.status !== "completed" || Boolean(run.reported_task)));
+    }
+    $("generate").addEventListener("click", () => action({action: "baseline-generate"}).catch(showError));
+    $("refresh").addEventListener("click", () => refresh().catch(showError));
+    $("stop-job").addEventListener("click", async () => {
+      try {
+        if (!currentJob?.stop_supported || currentJob.stop_requested) throw new Error("No stoppable baseline job is running.");
+        if (!confirm("Stop after the current request or sandbox check finishes? Remote requests may still incur charges.")) return;
+        const job = await api("/api/job/stop", {expected_instance: currentJob.instance, expected_revision: currentJob.revision});
+        currentJob = job;
+        $("stop-job").disabled = true;
+        $("job-state").textContent = "Stopping: " + job.action;
+        $("message").textContent = "Stop requested. Waiting for the current request or check to finish.";
+        poll();
+      } catch (error) { showError(error); }
+    });
+    $("suite").addEventListener("change", () => {
+      if (draftEdits.size && !confirm("Discard unsaved prompt edits?")) { $("suite").value = selectedSuite; return; }
+      selectedSuite = $("suite").value;
+      draftEdits.clear(); openCases.clear(); openResults.clear(); selectedRun = "";
+      refresh().catch(showError);
+    });
+    window.addEventListener("beforeunload", event => { if (draftEdits.size) event.preventDefault(); });
+    const themeToggle = $("theme-toggle");
+    function setTheme(theme) {
+      const dark = theme === "dark";
+      document.documentElement.dataset.theme = dark ? "dark" : "light";
+      localStorage.setItem("cliosight-genai-theme", dark ? "dark" : "light");
+      themeToggle.setAttribute("aria-pressed", String(dark));
+      themeToggle.textContent = dark ? "Switch to light mode" : "Switch to dark mode";
+    }
+    themeToggle.addEventListener("click", () => setTheme(document.documentElement.dataset.theme === "dark" ? "light" : "dark"));
+    setTheme(document.documentElement.dataset.theme);
+    api("/api/local-models").then(result => {
+      models = result.models;
+      if (!selectedModel && models.includes("qwen3:8b")) selectedModel = "qwen3:8b";
+      renderSuite();
+    }).catch(error => {
+      localError = error.message;
+      renderSuite();
+      showError(new Error("Local model list unavailable: " + error.message));
+    });
+    refresh().then(poll).catch(showError);
+  </script>
+</body>
+</html>

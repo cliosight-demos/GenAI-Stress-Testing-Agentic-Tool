@@ -37,8 +37,12 @@
     Its default preview uses synthetic runs: no HTTP, login, inference, writes or scheduling.</p>
 
   <h2>GenAIStressClient</h2>
-  <pre><code>from cliosight.sdk import GenAIStressClient
-genai = GenAIStressClient("http://127.0.0.1:8765", timeout=30)
+  <pre><code>from getpass import getpass
+from cliosight_client import CliosightClient
+from cliosight.sdk import GenAIStressClient
+owner = CliosightClient("http://127.0.0.1:5000")
+owner.login(input("Cliosight owner username: "), getpass("Password: "))
+genai = GenAIStressClient("http://127.0.0.1:8765", timeout=30, cookie_jar=owner.session.cookies)
 catalog = genai.runs()               # choose archived run IDs explicitly
 records = genai.read_run(run_id)     # original records, not the UI preview
 rows = genai.scoreboard([records])   # deterministic; no model calls</code></pre>
@@ -80,6 +84,12 @@ print(report["url"])</code></pre>
     <dt><code>create_report(name, frame, database_id="sqlite")</code></dt><dd>Create a new report and
       a separate source dataset; returns <code>id</code>, <code>dataset_id</code> and <code>url</code>.
       Every call creates a snapshot and can trigger account workflows; it does not update an existing dashboard.</dd>
+    <dt><code>run_workflow(workflow_config_id, inputs)</code></dt><dd>Queue a saved workflow manually.
+      The GenAI pipeline needs explicit <code>{"allow_copilot": true}</code>; this permits cloud calls and credits.</dd>
+    <dt><code>read_automation_run(run_id)</code></dt><dd>Read stage status, pending review cases and result IDs.</dd>
+    <dt><code>approve_genai_cases(run_id, step, fingerprint, confirmed=True)</code></dt>
+      <dd>Approve the displayed cases only after actual human review.
+        Use <code>resume_automation_run(run_id)</code> separately when ready.</dd>
     <dt><code>schedule_workflow(name, workflow_config_id, ..., cron=..., timezone=...)</code></dt>
       <dd>Schedule an already-saved, supported workflow. This does not execute an arbitrary notebook or script.
       The sample notebook never creates schedules.</dd>
