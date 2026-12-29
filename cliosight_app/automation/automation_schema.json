@@ -1,0 +1,112 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Local Cliosight automation mock, version 1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema_version", "code", "trigger_definition", "job_definitions", "workflow_definition"],
+  "properties": {
+    "schema_version": {"const": 1},
+    "code": {"$ref": "#/$defs/code"},
+    "trigger_definition": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["trigger_type", "workflow_code"],
+      "properties": {
+        "trigger_type": {"const": "manual"},
+        "workflow_code": {"$ref": "#/$defs/code"},
+        "label": {"type": "string", "maxLength": 200}
+      }
+    },
+    "job_definitions": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 30,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["code", "job_definition"],
+        "properties": {
+          "code": {"$ref": "#/$defs/code"},
+          "job_definition": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["operation", "parameters"],
+            "properties": {
+              "operation": {"enum": [
+                "check_integrity", "read_report", "read_dataset", "import_external_api", "clean", "select_columns", "prepare_ml_splits",
+                "fit_prepared_classifier", "score_classifier", "prepare_worklist",
+                "build_receivables", "write_dataset", "local_summary", "train_classifier",
+                "save_report",
+                "send_email",
+                "send_summary_email",
+                "summarize_table",
+                "summarize_rows", "backup_account_database", "daily_easy_target", "daily_easy_report",
+                "summarize_genai_day", "genai_pipeline"
+              ]},
+              "parameters": {"type": "object"},
+              "max_attempts": {"type": "integer", "minimum": 1, "maximum": 3, "default": 1}
+            }
+          }
+        }
+      }
+    },
+    "workflow_definition": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["steps", "outputs"],
+      "properties": {
+        "steps": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 30,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["code", "job_code", "depends_on", "inputs"],
+            "properties": {
+              "code": {"$ref": "#/$defs/code"},
+              "job_code": {"$ref": "#/$defs/code"},
+              "depends_on": {
+                "type": "array",
+                "uniqueItems": true,
+                "items": {"$ref": "#/$defs/code"}
+              },
+              "inputs": {
+                "type": "object",
+                "additionalProperties": {"$ref": "#/$defs/binding"}
+              }
+            }
+          }
+        },
+        "outputs": {
+          "type": "object",
+          "minProperties": 1,
+          "additionalProperties": {"$ref": "#/$defs/step_binding"}
+        }
+      }
+    }
+  },
+  "$defs": {
+    "code": {"type": "string", "pattern": "^[A-Za-z][A-Za-z0-9_-]{0,63}$"},
+    "binding": {
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["input"],
+          "properties": {"input": {"$ref": "#/$defs/code"}}
+        },
+        {"$ref": "#/$defs/step_binding"}
+      ]
+    },
+    "step_binding": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["step", "output"],
+      "properties": {
+        "step": {"$ref": "#/$defs/code"},
+        "output": {"$ref": "#/$defs/code"}
+      }
+    }
+  }
+}
