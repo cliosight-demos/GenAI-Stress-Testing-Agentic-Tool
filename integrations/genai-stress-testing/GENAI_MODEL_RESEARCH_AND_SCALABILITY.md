@@ -8,15 +8,19 @@ future scalability options, not integrations delivered by this prototype.
 ## Current implementation
 
 - Ollama provides local inference; GitHub Copilot provides cloud model access.
+  
 - The running Cliosight automation worker refreshes Copilot SDK metadata,
   installed Ollama models and a rolling public Ollama catalog page once per
   24 hours. The public page is not exhaustive.
+
 - Copilot dropdowns read that snapshot, exclude account-disabled models and
   models selected in other roles, and refresh their cached choices every five
   minutes while idle. Discovery errors and stale data are displayed.
+
 - Default-enabled adaptive routing is review-gated and limited to local
   Cliosight row summaries and the GenAI web-run answer verifier. It does not
   route Copilot roles, baseline creation or the target under test.
+
 - Discovery does not run evaluations, download models, approve candidates or
   change roles. Broader web research, licensing review and retirement decisions
   remain manual. There is no autonomous web-research or license-certification
@@ -38,6 +42,7 @@ adaptive routing.
    check the serving provider's catalog and documentation. Search beyond the
    daily rolling page. Community rankings and articles can suggest candidates,
    but verify claims against primary sources. Record URLs and the date checked.
+   
 2. **Verify licensing and access.** Read the terms for the exact model revision,
    weights, code and redistributed or quantized artifact. Distinguish
    open-source releases from open-weight releases with additional restrictions.
@@ -46,6 +51,8 @@ adaptive routing.
    downloadable weights do not mean unrestricted use. Record unresolved
    questions rather than claiming certification. See
    [Hugging Face's model-card guidance](https://huggingface.co/docs/hub/model-cards).
+
+   
 3. **Assess the intended role.** Check text generation, instruction following,
    required answer formats, Python coding, context limits and any necessary
    tool-calling capability. Assess English, Hindi and the other languages
@@ -53,12 +60,16 @@ adaptive routing.
    Embedding-only, vision-only or language-normalization specialists should not
    be treated as general coding targets without evidence. Easy permits every
    installed Ollama model, but that eligibility is not a quality endorsement.
+
+   
 4. **Check deployment feasibility.** For local models, check RAM/VRAM, artifact
    size, quantization, runtime compatibility and latency. For hosted models,
    check account eligibility, region, quotas, rate limits, context limits and
    current pricing. Pin model revisions, artifact digests and serving providers
    where supported. Two tags, gateways or names need not identify independent
    systems.
+
+   
 5. **Review privacy and responsible use.** Local and hosted inference have
    different data flows. Check intermediary and serving-provider terms for
    retention, training use, logging, routing and residency; a gateway setting
@@ -66,6 +77,8 @@ adaptive routing.
    and obtain consent before remote requests. Assess fairness, accessibility,
    uncertainty, refusal handling, privacy and instruction integrity through
    explicit scenarios. Response tests do not certify application security.
+
+   
 6. **Evaluate comparably before approval.** Use the same reviewed rules, frozen
    cases and task settings for competing candidates. Record model ID/version,
    provider, quantization where applicable, prompts, settings, accuracy,
@@ -73,6 +86,8 @@ adaptive routing.
    Develop on the development split; keep held-out results out of tuning.
    Complete required human reviews, deterministic arithmetic and code checks.
    A release date, parameter count or one successful answer is not sufficient.
+
+
 7. **Record decisions and recheck changes.** Retain dated evidence and a manual
    decision: candidate, evaluated, approved for a specific use, or rejected with
    reasons. These are review records, not an implemented candidate-management
