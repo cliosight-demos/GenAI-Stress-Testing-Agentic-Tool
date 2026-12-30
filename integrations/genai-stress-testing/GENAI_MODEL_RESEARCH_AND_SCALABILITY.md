@@ -3,7 +3,7 @@
 This guide separates **implemented catalog discovery and limited routing**
 from **manual model research** and **future provider integrations**.
 OpenRouter, Hugging Face hosted inference and additional serving engines are
-future scalability options, not integrations delivered by this prototype.
+future scalability options, not integrations delivered by this prototype. 
 
 ## Current implementation
 
@@ -139,5 +139,8 @@ evaluation calls and adoption require explicit authorization. New integrations
 must not silently change Easy from local-only execution, or Medium/Hard from
 Copilot access. Tier expansion, automatic retirement/replacement and a broader
 continuous improvement loop are future, deliberate behavior changes.
+
+Reference : [https://docs.lib.purdue.edu/cgi/viewcontent.cgi?article=1098&context=cstech](The Algorithm Selection Problem) by John Rice (Purdue University 1975-1976)    
+
 
 Return to the [GenAI overview](GENAI_OVERVIEW.md) or [main project README](../../README.md).
