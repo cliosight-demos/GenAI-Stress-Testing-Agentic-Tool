@@ -79,7 +79,7 @@ into a normal owner-scoped dataset for the report's UTC end date. Each row
 contains a result and JSON-encoded cases and verdict; aggregate-only reports
 produce aggregate rows.
 
-The maximum detailed request is 256 KiB. Sending is only to a
+The maximum detailed request is 1 MiB. Sending is only to a
 configured numeric loopback receiver. If a
 later group fails, earlier groups remain stored and retrying an unchanged
 group is idempotent.
@@ -124,7 +124,7 @@ interrupted jobs as uncertain and must not automatically repeat writes.
 One v3 document covers the entire run, including multiple languages and
 workloads. Its daily dataset uses the local date of the latest completed
 record; one run snapshot report is also created. At most 100 records and
-256 KiB per request are accepted; oversized runs fail instead of truncating.
+1 MiB per request are accepted; oversized runs fail instead of truncating.
 Automatic reporting applies to normal, reference, fix and agent-loop runs.
 It does not backfill previously completed runs.
 

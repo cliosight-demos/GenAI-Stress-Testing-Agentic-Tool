@@ -69,16 +69,23 @@ requires separate configuration.
 
 ## Baseline creation
 
-The **Create baseline** page uses a separate fictional loyalty-points rule.
-It is not a general rule selector.
+The **Create baseline** page offers basic loyalty, human-centred loyalty tiers
+and PM-JAY senior-pathway sets. It is not a general rule selector.
 
 - Freeze reviewed development and held-out cases before running a local target.
 - Review every answer before sending its report to Cliosight.
 - Use development cases for iteration. Keep held-out results out of tuning.
+- PM-JAY needs committee review, individual human approvals and qualified
+  human policy approval. Qualifications are self-attested, not verified.
+- New human-centred loyalty sets cover **Easy, Medium and Hard**. Privacy,
+  control and instruction integrity are tested at every tier.
+- They use **Qwen3.6 27B** as the preferred downloaded local target. This is a
+  candidate replacement, not a proven improvement over Aya.
+- Existing frozen cases and results remain unchanged.
 
 See the [baseline guide](GUIDE.md#baseline-creation) for approvals, costs,
-limits and reporting. A separate PM-JAY case set is a draft; it is not included
-in this release or runnable in this workflow.
+limits and reporting. PM-JAY cases are evaluation material, not eligibility
+or coverage decisions.
 
 ## Manual Easy, Medium, Hard pipeline
 
@@ -98,9 +105,14 @@ See [Copilot setup](GUIDE.md#github-copilot-setup).
 ## Cloud provider choice
 
 The prototype uses GitHub Copilot for its cloud models and Ollama for local
-models. OpenRouter is a possible future option; it is not integrated.
+models. OpenRouter and Hugging Face hosted inference are possible future
+options; neither is integrated.
 
 See [provider details and costs](GUIDE.md#cloud-provider-choice).
+See [web research and model eligibility](GENAI_MODEL_RESEARCH_AND_SCALABILITY.md#web-research-and-model-eligibility)
+for licensing, deployment, privacy and evaluation checks before including
+additional models, and [access alternatives](GENAI_MODEL_RESEARCH_AND_SCALABILITY.md#alternatives-to-local-ollama-access)
+for the differences between local runtimes and hosted services.
 
 ## Python SDK, Jupyter and local runs
 

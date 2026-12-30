@@ -88,8 +88,11 @@ Markdown report is local; sending results to Cliosight is separate and requires
   connecting them into an improvement loop is future work.
 - **Agent-to-agent reporting:** an optional A2A sender and validated receiver
   transfer completed runs to Cliosight.
-- **Task-based model selection:** separate model roles and limited,
-  evidence-based routing support model choice.
+- **Adaptive routing with SDK model discovery:** default-enabled,
+  review-gated routing covers local Cliosight row summaries and the GenAI
+  web-run answer verifier; the target stays fixed. Daily Copilot SDK discovery
+  refreshes available model choices, but catalog additions do not automatically
+  become approved routing candidates.
 - **Local and cloud models:** Ollama and GitHub Copilot models are available;
   cloud hosting is a future deployment.
 - **Human-centered design:** review, consent, user control, privacy,
@@ -148,6 +151,9 @@ policy checks are best-effort, not a sandbox; model reviews are not human approv
 Potential uses include operational reporting and tracking model quality.
 Public or multi-user deployment requires stronger isolation, access controls
 and operational security; the prototype is not ready for internet exposure.
+Broader model research and OpenRouter/Hugging Face provider access are
+**future scalability scope**, not current integrations. See the
+[model research and provider roadmap](integrations/genai-stress-testing/GENAI_MODEL_RESEARCH_AND_SCALABILITY.md).
 
 ## More documentation
 

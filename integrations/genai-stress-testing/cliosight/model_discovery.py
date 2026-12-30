@@ -123,6 +123,51 @@ def _write(path, value):
             os.unlink(temporary)
 
 
+def snapshot_path():
+    instance = os.environ.get("CLIOSIGHT_INSTANCE", Path(__file__).resolve().parents[3] / "instance")
+    return Path(instance) / "model-discovery.json"
+
+
+def copilot_choices(path, *, now=None):
+    """Read the worker's SDK snapshot without starting a model or a refresh."""
+    try:
+        state = json.loads(Path(path).read_text(encoding="utf-8"))
+    except FileNotFoundError as exc:
+        raise DiscoveryError("Copilot catalog is not available yet. Start the automation worker.") from exc
+    if not isinstance(state, dict) or not isinstance(state.get("sources"), dict):
+        raise DiscoveryError("Invalid saved model-discovery state")
+    source = state["sources"].get("copilot")
+    if not isinstance(source, dict) or not isinstance(source.get("models"), dict) or not source["models"]:
+        raise DiscoveryError("Copilot discovery has no successful catalog. Check automation worker logs.")
+    try:
+        last_success = datetime.fromisoformat(source["last_success"])
+    except (KeyError, TypeError, ValueError) as exc:
+        raise DiscoveryError("Invalid Copilot discovery timestamp") from exc
+    if last_success.utcoffset() is None or source.get("status") not in ("ok", "error"):
+        raise DiscoveryError("Invalid Copilot discovery status or timestamp")
+    choices = []
+    for model_id, entry in source["models"].items():
+        if (not isinstance(model_id, str) or not models.MODEL_ID.fullmatch(model_id)
+                or not isinstance(entry, dict) or entry.get("id") != model_id
+                or not isinstance(entry.get("name"), str) or not entry["name"].strip()
+                or (entry.get("policy") is not None and not isinstance(entry["policy"], str))):
+            raise DiscoveryError("Invalid model in the saved Copilot catalog")
+        if str(entry.get("policy")).rsplit(".", 1)[-1].lower() == "disabled":
+            continue
+        choices.append({"provider": "copilot", "model": model_id, "label": entry["name"]})
+    if not choices:
+        raise DiscoveryError("The Copilot catalog has no enabled models for this account.")
+    error = ""
+    status = source["status"]
+    if status == "error":
+        error = "Copilot discovery failed; showing the last successful catalog. Check worker logs."
+    elif (now or datetime.now(timezone.utc)) - last_success >= INTERVAL:
+        status = "stale"
+        error = "Copilot catalog is over 24 hours old. Check that the automation worker is running."
+    return {"models": sorted(choices, key=lambda choice: choice["model"]), "status": status,
+            "last_success": source["last_success"], "error": error}
+
+
 def refresh(path, *, now=None):
     """Refresh each source at most once daily, retaining the last successful snapshot."""
     path = Path(path)

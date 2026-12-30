@@ -1,0 +1,23 @@
+# Query: ref="http://127.0.0.1:5000/#reports
+# ContextLines: 1
+
+5 results - 3 files
+
+integrations/genai-stress-testing/cliosight/static/baseline.html:
+  41      <a class="link" href="/">GenAI stress testing</a>
+  42:     <a class="link" href="http://127.0.0.1:5000/#">Cliosight Dashboard</a>
+  43    </header>
+
+integrations/genai-stress-testing/cliosight/static/index.html:
+  202    <header>
+  203:     <a class="brand" href="http://127.0.0.1:5000/#" aria-label="Cliosight home"><span class="brand-mark" aria-hidden="true">+</span>cliosight</a>
+  204      <div class="header-actions">
+  205        <button id="theme-toggle" class="secondary" type="button" aria-pressed="false">Switch to dark mode</button>
+  206:       <a class="button-link secondary" href="http://127.0.0.1:5000/#">Cliosight Dashboard</a>
+  207        <a class="button-link secondary" href="/baseline">Create baseline</a>
+
+integrations/genai-stress-testing/tests/test_ui.py:
+  252              page = response.read().decode()
+  253:         self.assertIn('class="brand" href="http://127.0.0.1:5000/#"', page)
+  254:         self.assertIn('class="button-link secondary" href="http://127.0.0.1:5000/#">'
+  255                        'Cliosight Dashboard</a>', page)

@@ -26,18 +26,26 @@ disabled while another job is running.
 
 ## Separate baseline example
 
-The **Create baseline** workflow uses one fictional loyalty-points rule, not
-the selected fee rule above. It evaluates a frozen case set using separate
-development and held-out splits. It is not a general rule selector.
+The **Create baseline** workflow offers separate fictional loyalty-points and
+PM-JAY senior-pathway sets. Neither uses the selected fee rule above. Each
+uses frozen development and held-out cases; it is not a general rule selector.
+
+For the new **human-centred loyalty** sets, choose Easy, Medium or Hard and
+create a draft. All tiers include privacy, control and instruction-integrity
+scenarios. Medium and Hard also use fictional inclusion bonuses. The preferred
+target is Qwen3.6 27B; it is not assumed to outperform historical targets.
 
 1. Confirm the Copilot disclosure and generate a case set, or select an
    existing set. Review the rule and cases and freeze an approved set.
-   AI case approval is not human approval.
+   AI case approval is not human approval. For PM-JAY, create a draft and
+   obtain committee review and qualified human policy approval. Qualification
+   is self-attested, not verified by the app.
 
    ![Frozen case-set selection and job progress](images/baseline/select-cases.png)
 
 2. Choose a downloaded local target and split, then run it once. Development
-   supports iteration; reserve held-out cases for an independent comparison.
+   supports iteration; reserve held-out answer scenarios for comparison.
+   Code prompts repeat across splits and are not independent prompt-level tests.
    The run button in this screenshot is disabled because another job was active.
    Each split makes 60 target calls and 30 Copilot language-review calls.
 
@@ -46,6 +54,10 @@ development and held-out splits. It is not a general rule selector.
 3. Select a completed result, inspect each answer's language and faithfulness,
    and record human reviews before reporting. Gemini 4 Hydrogen is the single
    AI answer-language reviewer; uncertainty or other issues are flagged.
+   For PM-JAY, review all six human-centred dimensions and their reasons for
+   each answer. Consult matched cases together.
+   For human-centred loyalty, review all eight dimensions. Incorrect points
+   remain a failure even after human approval of the explanation.
    The screenshot shows one example **before human review**, not a finalized
    result or a general model-quality claim.
 
@@ -53,6 +65,10 @@ development and held-out splits. It is not a general rule selector.
 
 See the [baseline guide](../integrations/genai-stress-testing/README.md#baseline-creation)
 for case-review options, reporting requirements and limitations.
+
+PM-JAY cases are fictional evaluation material, not eligibility or coverage
+decisions. A qualified reviewer must check current official policy and
+state-specific arrangements before approving the set.
 
 ## Review results in Cliosight
 

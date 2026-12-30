@@ -18,6 +18,7 @@ from werkzeug.serving import make_server
 
 from a2a_reporting import (
     MetricsValidationError,
+    baseline_report_label,
     register_a2a_reporting,
     validate_metrics,
 )
@@ -205,6 +206,15 @@ class A2AReportingReceiverTests(unittest.TestCase):
         self.assertEqual(response["error"]["code"], -32602)
         self.assertEqual(stat.S_IMODE(self.database.stat().st_mode), 0o600)
 
+    def test_large_detailed_request_is_preserved_and_requests_remain_bounded(self):
+        payload = self.detailed_metrics()
+        payload["records"][0]["response"] = "x" * 330_000
+        task = self.submit_metrics(payload, "large-details")
+        self.assertEqual(task["artifacts"][1]["parts"][0]["data"]["records"], payload["records"])
+        oversized = self.send(b" " * (1_048_576 + 1)).get_json()
+        self.assertEqual(oversized["error"]["code"], -32600)
+        self.assertIn("exceeds limit", oversized["error"]["message"])
+
     def test_baseline_artifact_includes_split(self):
         payload = self.detailed_metrics()
         record = payload["records"][0]
@@ -217,6 +227,33 @@ class A2AReportingReceiverTests(unittest.TestCase):
         self.assertTrue(task["artifacts"][0]["parts"][0]["text"].startswith(
             "# Baseline - Held-out - GenAI stress-test report\n"
         ))
+
+    def test_pmjay_baseline_labels_are_distinct_and_not_mixed(self):
+        payload = self.detailed_metrics()
+        record = payload["records"][0]
+        record["case_spec"].update(baseline_tag="baseline-creation", baseline_split="held-out",
+                                   baseline_domain="pmjay-senior")
+        self.assertEqual(baseline_report_label(payload), "Baseline - PM-JAY - Held-out")
+        mixed = json.loads(json.dumps(payload))
+        mixed["records"].append(json.loads(json.dumps(record)))
+        mixed["records"][1]["case_spec"].pop("baseline_domain")
+        self.assertIsNone(baseline_report_label(mixed))
+        record["case_spec"]["baseline_domain"] = "unknown"
+        self.assertIsNone(baseline_report_label(payload))
+
+    def test_human_loyalty_labels_require_matching_tiers(self):
+        payload = self.detailed_metrics()
+        record = payload["records"][0]
+        record["case_spec"].update(baseline_tag="baseline-creation", baseline_split="development",
+                                   baseline_domain="loyalty-human", baseline_tier="hard")
+        self.assertEqual(baseline_report_label(payload), "Baseline - Loyalty Human - Hard - Development")
+        second = json.loads(json.dumps(record))
+        payload["records"].append(second)
+        second["case_spec"]["baseline_tier"] = "medium"
+        self.assertIsNone(baseline_report_label(payload))
+        second["case_spec"]["baseline_tier"] = "hard"
+        record["case_spec"].pop("baseline_tier")
+        self.assertIsNone(baseline_report_label(payload))
 
     def test_early_calendar_dates_report_unavailable_history(self):
         task = self.submit_metrics(

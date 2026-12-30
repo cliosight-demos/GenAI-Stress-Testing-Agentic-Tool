@@ -214,6 +214,22 @@ class ReportingClient(unittest.TestCase):
             self.server.request_body["params"]["message"]["parts"][0]["data"]["token_usage"]
         )
 
+    def test_large_detailed_report_is_sent_without_truncation_and_remains_bounded(self):
+        payload = self.payload()
+        payload.update(schema_version=3, test_count=1, failure_count=0)
+        payload["records"] = [{
+            "run_id": payload["run_id"], "target": payload["model"],
+            "case_spec": {}, "verdict": {"pass": True}, "response": "x" * 330_000,
+        }]
+        reporting.send_report(payload, self.card_url, TOKEN)
+        sent = self.server.request_body["params"]["message"]["parts"][0]["data"]
+        self.assertEqual(sent["records"][0]["response"], payload["records"][0]["response"])
+        self.server.request_body = None
+        payload["records"][0]["response"] = "x" * (reporting.MAX_PAYLOAD_BYTES + 1)
+        with self.assertRaisesRegex(reporting.ReportingError, "request size limit"):
+            reporting.send_report(payload, self.card_url, TOKEN)
+        self.assertIsNone(self.server.request_body)
+
 
 if __name__ == "__main__":
     unittest.main()

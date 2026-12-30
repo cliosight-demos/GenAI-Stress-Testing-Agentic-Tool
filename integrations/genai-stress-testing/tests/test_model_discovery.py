@@ -11,6 +11,50 @@ from cliosight import model_discovery
 
 
 class ModelDiscoveryTests(unittest.TestCase):
+    def test_dropdown_catalog_tracks_daily_changes_and_excludes_disabled_models(self):
+        now = datetime(2026, 12, 28, tzinfo=timezone.utc)
+        cloud = AsyncMock(return_value={
+            "new-model": {"id": "new-model", "name": "New model", "policy": None},
+            "blocked": {"id": "blocked", "name": "Blocked", "policy": "ModelPolicyState.DISABLED"},
+        })
+        with tempfile.TemporaryDirectory() as directory, \
+                patch.object(model_discovery, "copilot_catalog", cloud), \
+                patch.object(model_discovery, "local_catalog", return_value={}), \
+                patch.object(model_discovery, "registry_catalog", return_value={"local": {}}):
+            path = Path(directory) / "catalog.json"
+            model_discovery.refresh(path, now=now)
+            result = model_discovery.copilot_choices(path, now=now)
+            self.assertEqual(result["models"], [
+                {"provider": "copilot", "model": "new-model", "label": "New model"}])
+            self.assertEqual(result["status"], "ok")
+            self.assertEqual(model_discovery.copilot_choices(path, now=now + timedelta(days=1))["status"], "stale")
+            cloud.return_value = {"next-model": {"id": "next-model", "name": "Next model"}}
+            model_discovery.refresh(path, now=now + timedelta(days=1))
+            self.assertEqual(model_discovery.copilot_choices(path, now=now + timedelta(days=1))["models"][0]["model"],
+                             "next-model")
+            cloud.side_effect = model_discovery.DiscoveryError("offline")
+            with self.assertLogs("cliosight.model_discovery", level="ERROR"):
+                model_discovery.refresh(path, now=now + timedelta(days=2))
+            cached = model_discovery.copilot_choices(path, now=now + timedelta(days=2))
+            self.assertEqual(cached["models"][0]["model"], "next-model")
+            self.assertEqual(cached["status"], "error")
+            self.assertIn("last successful", cached["error"])
+
+    def test_dropdown_catalog_rejects_missing_or_invalid_snapshots(self):
+        now = datetime(2026, 12, 28, tzinfo=timezone.utc)
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "catalog.json"
+            with self.assertRaisesRegex(model_discovery.DiscoveryError, "Start the automation worker"):
+                model_discovery.copilot_choices(path, now=now)
+            for source in ({}, {"models": {"bad id": {"id": "bad id", "name": "Bad"}},
+                               "status": "ok", "last_success": now.isoformat()},
+                           {"models": {"model": {"id": "model", "name": "Model"}},
+                            "status": "ok", "last_success": "2026-12-28T00:00:00"}):
+                with self.subTest(source=source):
+                    path.write_text(json.dumps({"sources": {"copilot": source}}), encoding="utf-8")
+                    with self.assertRaises(model_discovery.DiscoveryError):
+                        model_discovery.copilot_choices(path, now=now)
+
     def test_daily_snapshots_preserve_old_source_on_error(self):
         now = datetime(2026, 12, 28, tzinfo=timezone.utc)
         copilot = AsyncMock(return_value={"one": {"name": "One"}})

@@ -165,7 +165,7 @@ task and artifact at capacity.
 The receiver performs bounded validation, deterministic formatting, and
 parameterized SQLite persistence only. It never emails, calls a model, runs
 tests, or executes submitted code. Aggregate-only input is capped at 16 KiB;
-detailed input is capped at 256 KiB and 100 records. The report schema has
+detailed input is capped at 1 MiB and 100 records. The report schema has
 bounded identifiers and metric values. SQLite writes use
 transactions and a uniqueness constraint.
 

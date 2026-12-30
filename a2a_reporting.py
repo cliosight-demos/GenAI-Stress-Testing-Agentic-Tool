@@ -21,7 +21,7 @@ from flask import Blueprint, Response, current_app, request
 
 
 MAX_METRICS_BYTES = 16_384
-MAX_BODY_BYTES = 262_144
+MAX_BODY_BYTES = 1_048_576
 MAX_TASKS_PER_OWNER = 1_000
 SCHEMA_VERSION = 1
 SKILL_ID = "stress-test-reporting"
@@ -211,6 +211,8 @@ def baseline_report_label(payload):
     if not isinstance(records, list) or not records:
         return None
     split = None
+    domain = None
+    tier = None
     for record in records:
         spec = record.get("case_spec") if isinstance(record, dict) else None
         if not isinstance(spec, dict) or spec.get("baseline_tag") != "baseline-creation":
@@ -218,8 +220,22 @@ def baseline_report_label(payload):
         current = spec.get("baseline_split")
         if current not in ("development", "held-out") or (split is not None and current != split):
             return None
+        current_domain = spec.get("baseline_domain", "loyalty-points")
+        if current_domain not in ("loyalty-points", "pmjay-senior", "loyalty-human") or (
+            domain is not None and current_domain != domain
+        ):
+            return None
+        if current_domain == "loyalty-human":
+            current_tier = spec.get("baseline_tier")
+            if current_tier not in ("easy", "medium", "hard") or (tier is not None and tier != current_tier):
+                return None
+            tier = current_tier
         split = current
-    return "Baseline - " + split.capitalize()
+        domain = current_domain
+    label = "PM-JAY - " if domain == "pmjay-senior" else (
+        "Loyalty Human - " + tier.capitalize() + " - " if domain == "loyalty-human" else ""
+    )
+    return "Baseline - " + label + split.capitalize()
 
 
 def _format_number(value):

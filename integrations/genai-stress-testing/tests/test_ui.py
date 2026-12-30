@@ -9,6 +9,7 @@ import unittest
 import urllib.error
 import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from datetime import datetime, timezone
 from http.cookiejar import Cookie, CookieJar
 from pathlib import Path
 from unittest.mock import Mock, patch
@@ -88,6 +89,10 @@ class ModelChoices(unittest.TestCase):
                       if choice["provider"] == "ollama" and choice["model"] == "qwen3:8b")
         models.apply_selection("target", choice["provider"], choice["model"])
         self.assertEqual(role_config("target"), ("ollama", "qwen3:8b"))
+
+    def test_local_qwen36_target_is_supported(self):
+        self.assertEqual(models.validate_selection("target", "ollama", "qwen3.6:27b"),
+                         ("ollama", "qwen3.6:27b"))
 
     def test_named_copilot_targets_can_be_selected_from_the_ui_choices(self):
         choices = {(choice["provider"], choice["model"])
@@ -219,6 +224,7 @@ class UiApi(unittest.TestCase):
         web.APP.report = os.path.join(self.tmp.name, "report.md")
         web.APP.reference_dir = os.path.join(self.tmp.name, "reference")
         web.APP.baseline_dir = os.path.join(self.tmp.name, "baseline")
+        web.APP.model_discovery_path = Path(self.tmp.name) / "model-discovery.json"
         web.APP.rules = os.path.join(self.tmp.name, "rules")
         os.makedirs(web.APP.rules)
         self.auth = patch.object(web, "authorize", return_value=200)
@@ -258,6 +264,26 @@ class UiApi(unittest.TestCase):
             baseline_page = response.read().decode()
         self.assertIn('href="http://127.0.0.1:5000/#">Cliosight home</a>', baseline_page)
 
+    def test_copilot_catalog_api_uses_sdk_snapshot_and_requires_owner(self):
+        web.APP.model_discovery_path.write_text(json.dumps({"sources": {"copilot": {
+            "status": "ok", "last_success": datetime.now(timezone.utc).isoformat(),
+            "models": {"discovered-model": {"id": "discovered-model", "name": "Discovered model"}},
+        }}}), encoding="utf-8")
+        status, data = self._json("GET", "/api/copilot-models")
+        self.assertEqual(status, 200)
+        self.assertEqual(data["models"], [
+            {"provider": "copilot", "model": "discovered-model", "label": "Discovered model"}])
+        self.authorize_mock.return_value = 403
+        with self.assertRaises(urllib.error.HTTPError) as error:
+            self._json("GET", "/api/copilot-models")
+        self.assertEqual(error.exception.code, 403)
+
+    def test_missing_copilot_catalog_reports_unavailable_without_shortlist(self):
+        with self.assertRaises(urllib.error.HTTPError) as error:
+            self._json("GET", "/api/copilot-models")
+        self.assertEqual(error.exception.code, 503)
+        self.assertIn("automation worker", json.loads(error.exception.read())["error"])
+
     def test_baseline_requires_owner_and_explicit_cloud_consent(self):
         self.authorize_mock.return_value = 403
         with self.assertRaises(urllib.error.HTTPError) as error:
@@ -281,6 +307,82 @@ class UiApi(unittest.TestCase):
             self.assertEqual(status, 202)
             self.assertIsNone(self._wait_job()["error"])
             prepare.assert_called_once_with(web.APP.baseline_dir, stop_requested=web.APP.job.stop_event.is_set)
+
+    def test_pmjay_draft_requires_owner_and_cannot_use_ai_approval(self):
+        self.authorize_mock.return_value = 403
+        with self.assertRaises(urllib.error.HTTPError) as error:
+            self._json("POST", "/api/baseline/create-pmjay", {})
+        self.assertEqual(error.exception.code, 403)
+        self.authorize_mock.return_value = 200
+        web.APP.job.running = True
+        with self.assertRaises(urllib.error.HTTPError) as error:
+            self._json("POST", "/api/baseline/create-pmjay", {})
+        self.assertEqual(error.exception.code, 409)
+        web.APP.job.running = False
+        status, created = self._json("POST", "/api/baseline/create-pmjay", {})
+        self.assertEqual(status, 201)
+        suite_id = created["suite_id"]
+        _, data = self._json("GET", "/api/baseline?suite=" + suite_id)
+        self.assertEqual(data["suite"]["domain"], "pmjay-senior")
+        self.assertEqual(len(data["review_dimensions"]), 6)
+        self.assertFalse(data["ai_case_approval_supported"])
+        with self.assertRaises(urllib.error.HTTPError) as error:
+            self._json("POST", "/api/job", {"action": "baseline-critic", "suite_id": suite_id,
+                                             "confirm_copilot": True, "approve_cases": True})
+        self.assertEqual(error.exception.code, 400)
+        with self.assertRaises(urllib.error.HTTPError) as error:
+            self._json("POST", "/api/baseline/policy-review", {
+                "suite_id": suite_id, "approved": True, "qualified": True,
+                "expected": data["suite"]["policy_fingerprint"],
+            })
+        self.assertEqual(error.exception.code, 400)
+
+    def test_human_loyalty_creation_requires_owner_and_all_tiers_are_reviewable(self):
+        self.authorize_mock.return_value = 403
+        with self.assertRaises(urllib.error.HTTPError) as error:
+            self._json("POST", "/api/baseline/create-human", {"tier": "easy"})
+        self.assertEqual(error.exception.code, 403)
+        self.authorize_mock.return_value = 200
+        web.APP.job.running = True
+        with self.assertRaises(urllib.error.HTTPError) as error:
+            self._json("POST", "/api/baseline/create-human", {"tier": "easy"})
+        self.assertEqual(error.exception.code, 409)
+        web.APP.job.running = False
+        with self.assertRaises(urllib.error.HTTPError) as error:
+            self._json("POST", "/api/baseline/create-human", {"tier": "unknown"})
+        self.assertEqual(error.exception.code, 400)
+        for tier in ("easy", "medium", "hard"):
+            status, created = self._json("POST", "/api/baseline/create-human", {"tier": tier})
+            self.assertEqual(status, 201)
+            _, data = self._json("GET", "/api/baseline?suite=" + created["suite_id"])
+            self.assertEqual(data["suite"]["domain"], "loyalty-human")
+            self.assertEqual(data["suite"]["tier"], tier)
+            self.assertEqual(len(data["review_dimensions"]), 8)
+            self.assertFalse(data["ai_case_approval_supported"])
+            self.assertEqual(data["suite"]["preferred_target"], "qwen3.6:27b")
+            with self.assertRaises(urllib.error.HTTPError) as error:
+                self._json("POST", "/api/job", {"action": "baseline-critic", "suite_id": created["suite_id"],
+                                                "confirm_copilot": True, "approve_cases": True})
+            self.assertEqual(error.exception.code, 400)
+
+    def test_bulk_review_api_requires_owner_and_confirmation(self):
+        _, created = self._json("POST", "/api/baseline/create-human", {"tier": "easy"})
+        suite_id = created["suite_id"]
+        payload = {"suite_id": suite_id, "run_id": "test-run", "expected": [], "confirmed": True}
+        self.authorize_mock.return_value = 403
+        with self.assertRaises(urllib.error.HTTPError) as error:
+            self._json("POST", "/api/baseline/bulk-review-output", payload)
+        self.assertEqual(error.exception.code, 403)
+        self.authorize_mock.return_value = 200
+        run = {"id": "test-run", "suite_id": suite_id}
+        with patch.object(web.baseline, "load_run", return_value=run), \
+                patch.object(web.pmjay_baseline, "bulk_review_output", return_value=3) as review:
+            with self.assertRaises(urllib.error.HTTPError) as error:
+                self._json("POST", "/api/baseline/bulk-review-output",
+                           {key: value for key, value in payload.items() if key != "confirmed"})
+            self.assertEqual(error.exception.code, 400)
+            self.assertEqual(self._json("POST", "/api/baseline/bulk-review-output", payload)[1]["reviewed"], 3)
+            self.assertTrue(review.call_args.args[-1])
 
     def test_baseline_stop_waits_for_current_request_and_rejects_stale_jobs(self):
         started = threading.Event()

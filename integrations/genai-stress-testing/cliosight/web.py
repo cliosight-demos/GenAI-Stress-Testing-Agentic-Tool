@@ -21,7 +21,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
-from . import LANGS, adversary, baseline, cli, harness, metrics, models, reporting, role_routing
+from . import LANGS, adversary, baseline, cli, harness, human_baseline, metrics, model_discovery, models, pmjay_baseline, reporting, role_routing
 
 STATIC = os.path.join(os.path.dirname(__file__), "static")
 CONFIG_PATH = "runs/ui_config.json"
@@ -183,6 +183,7 @@ class App:
         self.agent_report = "runs/agent_report.md"
         self.reference_dir = "runs/reference"
         self.baseline_dir = "runs/baseline-creation"
+        self.model_discovery_path = model_discovery.snapshot_path()
         self.reference_results = None
         self.loop_checkpoint = None
 
@@ -572,6 +573,8 @@ def start_job(action, payload, route_verifier=None):
             raise ValueError("A frozen case set cannot be changed")
         if action == "baseline-critic" and type(payload.get("approve_cases", False)) is not bool:
             raise ValueError("AI case approval must be a boolean")
+        if action == "baseline-critic" and pmjay_baseline.is_curated(suite) and payload.get("approve_cases"):
+            raise ValueError("Curated sets require human case approval; AI cannot approve cases")
         if action == "baseline-run":
             if not suite["frozen"]:
                 raise ValueError("Freeze the approved case set before running")
@@ -696,6 +699,12 @@ class Handler(BaseHTTPRequestHandler):
             except RuntimeError as exc:
                 self._json(503, {"error": str(exc)})
             return
+        if path == "/api/copilot-models":
+            try:
+                self._json(200, model_discovery.copilot_choices(APP.model_discovery_path))
+            except (OSError, ValueError, model_discovery.DiscoveryError) as exc:
+                self._json(503, {"error": str(exc)})
+            return
         if path in ("/", "/index.html"):
             self._file(os.path.join(STATIC, "index.html"), "text/html; charset=utf-8")
             return
@@ -740,13 +749,21 @@ class Handler(BaseHTTPRequestHandler):
                 if len(suite_ids) > 1 or len(run_ids) > 1 or (run_ids and not suite_ids):
                     raise ValueError("Select one case set and one run")
                 data = {"suites": baseline.list_suites(APP.baseline_dir), "ai_case_approval_supported": True,
+                        "human_loyalty_supported": True,
                         "delete_run_supported": True, "delete_reported_run_supported": True,
                         "delete_completed_during_baseline_run_supported": True,
                         "answer_reviewers": [baseline.VERIFIER]}
                 if suite_ids:
                     suite = baseline.load(APP.baseline_dir, suite_ids[0])
                     suite["rule_fingerprint"] = baseline.fingerprint(suite["rule"])
+                    if pmjay_baseline.is_curated(suite):
+                        data["ai_case_approval_supported"] = False
+                        data["review_dimensions"] = pmjay_baseline.review_dimensions(suite)
+                        if pmjay_baseline.is_pmjay(suite):
+                            suite["policy_fingerprint"] = baseline.fingerprint(pmjay_baseline.review_content(suite))
                     for case in suite["cases"]:
+                        if pmjay_baseline.is_curated(suite):
+                            case["expected_fingerprint"] = baseline.fingerprint(case["expected"])
                         for prompt in case["prompts"].values():
                             prompt["fingerprint"] = baseline.fingerprint({
                                 "question": prompt["question"], "task": prompt["task"]})
@@ -756,6 +773,8 @@ class Handler(BaseHTTPRequestHandler):
                         run = baseline.load_run(APP.baseline_dir, run_ids[0])
                         if run["suite_id"] != suite_ids[0]:
                             raise ValueError("Run does not belong to this case set")
+                        if human_baseline.is_human(suite):
+                            data["bulk_review_candidates"] = pmjay_baseline.bulk_review_candidates(suite, run)
                         for record in run["records"]:
                             record["response_fingerprint"] = baseline.fingerprint(record["response"])
                         data["run"] = run
@@ -794,6 +813,16 @@ class Handler(BaseHTTPRequestHandler):
             self._json(400, {"error": str(exc)})
             return
         try:
+            if path == "/api/baseline/create-human":
+                if set(payload) != {"tier"}:
+                    raise ValueError("Provide one loyalty tier")
+                with APP.job.lock:
+                    if APP.job.running:
+                        raise RuntimeError("Wait for the running job to finish")
+                    suite = human_baseline.prepare(APP.baseline_dir, payload["tier"])
+                    APP.job.revision += 1
+                self._json(201, {"suite_id": suite["id"]})
+                return
             if path == "/api/routing":
                 if set(payload) != {"enabled"} or type(payload["enabled"]) is not bool:
                     raise ValueError("Provide a boolean routing setting")
@@ -801,8 +830,22 @@ class Handler(BaseHTTPRequestHandler):
                                            {"scope": "genai", "enabled": payload["enabled"]})
                 self._json(200, result)
                 return
-            if path in ("/api/baseline/review", "/api/baseline/edit", "/api/baseline/freeze",
-                        "/api/baseline/review-output", "/api/baseline/delete-run"):
+            if path == "/api/baseline/create-pmjay":
+                if payload:
+                    raise ValueError("PM-JAY creation does not accept additional fields")
+                with APP.job.lock:
+                    if APP.job.running:
+                        raise RuntimeError("Wait for the running job to finish")
+                    suite = pmjay_baseline.prepare(APP.baseline_dir)
+                    APP.job.revision += 1
+                self._json(201, {"suite_id": suite["id"]})
+                return
+            if path in ("/api/baseline/review", "/api/baseline/edit", "/api/baseline/edit-expected",
+                        "/api/baseline/freeze",
+                        "/api/baseline/policy-review",
+                        "/api/baseline/review-output", "/api/baseline/bulk-review-output",
+                        "/api/baseline/delete-run"):
+                result = {"saved": True}
                 with APP.job.lock:
                     if APP.job.running:
                         if (path != "/api/baseline/delete-run" or APP.job.action != "baseline-run"
@@ -816,19 +859,36 @@ class Handler(BaseHTTPRequestHandler):
                         baseline.edit_prompt(APP.baseline_dir, suite_id, payload.get("case_id"),
                                              payload.get("language"), payload.get("question"),
                                              payload.get("task"), payload.get("expected"))
+                    elif path == "/api/baseline/edit-expected":
+                        pmjay_baseline.edit_expected(APP.baseline_dir, suite_id, payload.get("case_id"),
+                                                     payload.get("expected_answer"), payload.get("expected"))
                     elif path == "/api/baseline/freeze":
                         baseline.freeze(APP.baseline_dir, suite_id)
+                    elif path == "/api/baseline/policy-review":
+                        pmjay_baseline.policy_review(APP.baseline_dir, suite_id,
+                                                     approved=payload.get("approved"),
+                                                     qualified=payload.get("qualified"),
+                                                     expected=payload.get("expected"))
                     elif path == "/api/baseline/delete-run":
                         baseline.delete_run(APP.baseline_dir, suite_id, payload.get("run_id"))
+                    elif path == "/api/baseline/bulk-review-output":
+                        if set(payload) != {"suite_id", "run_id", "expected", "confirmed"}:
+                            raise ValueError("Invalid bulk review request")
+                        run = baseline.load_run(APP.baseline_dir, payload.get("run_id"))
+                        if run["suite_id"] != suite_id:
+                            raise ValueError("Run does not belong to this case set")
+                        suite = baseline.load(APP.baseline_dir, suite_id)
+                        result["reviewed"] = pmjay_baseline.bulk_review_output(
+                            APP.baseline_dir, suite, run, payload["expected"], payload["confirmed"])
                     else:
                         run = baseline.load_run(APP.baseline_dir, payload.get("run_id"))
                         if run["suite_id"] != suite_id:
                             raise ValueError("Run does not belong to this case set")
                         baseline.review_output(APP.baseline_dir, payload["run_id"], payload.get("case_id"),
                                                payload.get("language"), payload.get("approved"),
-                                               payload.get("expected"))
+                                               payload.get("expected"), ratings=payload.get("ratings"))
                     APP.job.revision += 1
-                self._json(200, {"saved": True})
+                self._json(200, result)
                 return
             if path == "/api/config":
                 with APP.job.lock:

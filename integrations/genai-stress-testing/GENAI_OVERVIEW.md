@@ -105,9 +105,18 @@ providers. Eligible usage draws on the account's included AI credits, shared
 with its other Copilot activity. Copilot models are remote; Ollama models run
 on the machine hosting the tool.
 
-[OpenRouter](https://openrouter.ai/pricing) is a possible future alternative
-with a broader model catalog and pay-as-you-go access. It is not currently
-integrated; the tool does not support OpenAI-compatible API targets today.
+[OpenRouter](https://openrouter.ai/docs/guides/overview/models) and
+[Hugging Face Inference Providers](https://huggingface.co/docs/inference-providers/index)
+are possible future hosted alternatives for accessing additional models.
+Neither is currently integrated; the tool does not support arbitrary
+OpenAI-compatible API targets today. A compatible API alone does not make a
+provider available in this application.
+
+Ollama is a local serving runtime, whereas OpenRouter and Hugging Face's
+hosted inference services send requests to remote infrastructure. They are
+alternatives for accessing a model, not equivalent privacy or deployment
+choices. OpenRouter offers both open-weight and proprietary models. A model
+being listed on either platform does not establish that it is open source.
 
 More available models do not guarantee better results: compare candidates on
 the same reviewed tasks, including language, accuracy, latency and cost.
@@ -120,10 +129,28 @@ interrupted checks are retried. It records observed catalog changes, but the
 public catalog page is not exhaustive and unknown Copilot model versions cannot
 establish whether a model changed.
 
+The GenAI UI reads the worker's SDK snapshot for Copilot dropdowns, excludes
+account-disabled models and models selected in other roles, and rereads the
+cache every five minutes while idle. Missing, stale and failed discovery are
+shown explicitly. The worker refreshes once per 24 hours while running.
+
 This discovery does not call models, download models, run evaluations or
 change roles. Automatic retirement handling is not implemented. The first
 registered Cliosight account can read discovery status at
 `GET /api/ai/model-discovery`.
+
+#### Web research and model eligibility
+
+Catalog discovery is implemented; broader web research and licensing,
+deployment, privacy and suitability checks remain manual. UI eligibility is
+not approval for adaptive routing. See the detailed
+[model research process](GENAI_MODEL_RESEARCH_AND_SCALABILITY.md#web-research-and-model-eligibility).
+
+#### Alternatives to local Ollama access
+
+OpenRouter, Hugging Face hosted inference and additional self-hosted engines
+are **future scalability options**, not current integrations. See the
+[access comparison and adoption gates](GENAI_MODEL_RESEARCH_AND_SCALABILITY.md#alternatives-to-local-ollama-access).
 
 #### Supporting-role scores
 
@@ -268,7 +295,7 @@ verification with a numeric gate. Incomplete infrastructure failures are not
 counted as model failures, and comparisons are meaningful only when the cases
 and relevant settings are comparable.
 
-Optional A2A reports are limited to 100 records and 256 KiB.
+Optional A2A reports are limited to 100 records and 1 MiB per request.
 
 ```mermaid
 flowchart LR
@@ -305,6 +332,9 @@ flowchart LR
 ```
 
 ## Scalability and potential real-world application
+
+Future model/provider expansion, web research and controlled adoption are
+described in the [scalability roadmap](GENAI_MODEL_RESEARCH_AND_SCALABILITY.md#future-scalability-scope-and-adoption-gates).
 
 The approach can be extended with additional reviewed rules, languages and
 targets. Potential applications include testing high-impact rule-driven

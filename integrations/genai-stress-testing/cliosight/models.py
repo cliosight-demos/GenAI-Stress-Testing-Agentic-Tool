@@ -65,6 +65,7 @@ DISPUTE_CHOICES = [
 TARGET_CHOICES = [
     {"provider": "ollama", "model": "aya-expanse:8b", "label": "Aya Expanse 8B (local)"},
     {"provider": "ollama", "model": "qwen3:8b", "label": "Qwen3 8B (local)"},
+    {"provider": "ollama", "model": "qwen3.6:27b", "label": "Qwen3.6 27B (local)"},
     {"provider": "mock", "model": "mock", "label": "Mock (offline)"},
     COPILOT_CHOICE,
     COPILOT_HYDROGEN,

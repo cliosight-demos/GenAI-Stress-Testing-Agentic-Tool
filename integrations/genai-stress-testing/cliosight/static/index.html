@@ -324,6 +324,7 @@
   <section class="target-wrap card">
     <h2>Target under test</h2>
     <p class="role">One target at a time; there is no target queue. Use a downloaded Ollama model or a signed-in GitHub Copilot model.</p>
+    <p class="meta">Every downloaded Ollama model is eligible in Easy. Models selected for another role are excluded from each role's choices at every level. Offline Mock selections and disabled dispute audits are exempt.</p>
     <label for="target-choice">Model</label>
     <select id="target-choice"></select>
     <div id="target-custom" class="row hidden">
@@ -466,7 +467,7 @@
   </div>
 
   <script>
-    const state = { config: null, rule: null, localModels: [], localError: "" };
+    const state = { config: null, rule: null, localModels: [], localError: "", copilotModels: [], copilotError: "" };
     const roles = ["adversary", "critic", "verifier", "dispute", "target"];
     const levelDefaults = {
       easy: {
@@ -518,20 +519,62 @@
       }
     }
 
+    async function loadCopilotModels() {
+      try {
+        const data = await getJSON("/api/copilot-models");
+        state.copilotModels = data.models;
+        state.copilotError = data.error || "";
+      } catch (error) {
+        state.copilotModels = [];
+        state.copilotError = "Could not load the Copilot SDK catalog: " + error.message;
+      }
+    }
+
     function levelChoices(role) {
       const provider = levelProvider();
-      if (!provider) return state.config[role].choices;
+      if (!provider) return [
+        ...state.config[role].choices.filter(choice => choice.provider !== "copilot"),
+        ...state.copilotModels
+      ];
       let choices;
       if (provider === "ollama") {
         choices = state.localModels.map((name) => ({provider: "ollama", model: name, label: name + " (local)"}));
       } else {
-        const all = roles.flatMap((name) => state.config[name].choices);
-        choices = [...new Map(all.filter((choice) => choice.provider === "copilot" &&
-          !(role === "target" && choice.model === "gpt-6.3-astra"))
-          .map((choice) => [choice.model, choice])).values()];
+        choices = [...state.copilotModels];
       }
       if (role === "dispute") choices.unshift({provider: "off", model: "off", label: "Off"});
       return choices;
+    }
+
+    function modelIdentity(selection) {
+      if (!selection || !["ollama", "copilot"].includes(selection.provider) || !selection.model) return null;
+      let model = selection.model.toLowerCase();
+      if (selection.provider === "ollama" && !model.split("/").pop().includes(":")) model += ":latest";
+      return selection.provider + "|" + model;
+    }
+
+    function conflictingRoles(role, selections) {
+      const identity = modelIdentity(selections[role]);
+      return identity ? roles.filter(other => other !== role && modelIdentity(selections[other]) === identity) : [];
+    }
+
+    function roleSelections() {
+      return Object.fromEntries(roles.map(role => [role, readRole(role)]));
+    }
+
+    function validatedRoleSelections() {
+      const selections = roleSelections();
+      const duplicate = roles.find(role => conflictingRoles(role, selections).length);
+      if (duplicate) throw new Error("Choose a different model for " + duplicate +
+        "; it is already selected for " + conflictingRoles(duplicate, selections).join(" and ") + ".");
+      return selections;
+    }
+
+    function refreshRoleChoices(changedRole) {
+      const selections = roleSelections();
+      roles.filter(role => role !== changedRole).forEach(role => fillRole(role, selections[role], selections));
+      roles.forEach(setHint);
+      updateLevelStatus();
     }
 
     function esc(value) {
@@ -569,14 +612,14 @@
       }
     }
 
-    function fillRole(role) {
-      const info = state.config[role];
+    function fillRole(role, info = state.config[role], selections = state.config) {
       const select = document.getElementById(role + "-choice");
       const provider = document.getElementById(role + "-provider");
       providers(provider, role);
       select.innerHTML = "";
       let matched = false;
       for (const choice of levelChoices(role)) {
+        if (conflictingRoles(role, {...selections, [role]: choice}).length) continue;
         const option = document.createElement("option");
         option.value = choice.provider + "|" + choice.model;
         option.textContent = choice.label + " · " + choice.model;
@@ -659,19 +702,10 @@
           hint.className = "hint warn";
         }
       }
-      if (role === "target" && ["ollama", "copilot"].includes(selection.provider)) {
-        const normalize = (model) => {
-          const value = model.toLowerCase();
-          return selection.provider === "ollama" && !value.split("/").pop().includes(":") ? value + ":latest" : value;
-        };
-        const matching = ["adversary", "critic", "verifier", "dispute"].filter((other) => {
-          const choice = readRole(other);
-          return choice.provider === selection.provider && normalize(choice.model) === normalize(selection.model);
-        });
-        if (matching.length) {
-          text += (text.endsWith(".") ? " " : ". ") + "Same selection as " + matching.join(" and ") + "; evaluation may not be independent.";
-          hint.className = "hint warn";
-        }
+      const matching = conflictingRoles(role, roleSelections());
+      if (matching.length) {
+        text += (text.endsWith(".") ? " " : ". ") + "Already selected for " + matching.join(" and ") + "; choose a different model before saving.";
+        hint.className = "hint warn";
       }
       hint.textContent = text;
     }
@@ -688,6 +722,9 @@
       status.className = "hint";
       if (incompatible) {
         status.textContent = "Saved models do not match this level. Use recommended models or select compatible choices.";
+        status.className = "hint warn";
+      } else if (level !== "easy" && state.copilotError) {
+        status.textContent = state.copilotError;
         status.className = "hint warn";
       } else if (level === "easy" && state.localError) {
         status.textContent = state.localError + " You can still enter a model id manually.";
@@ -766,11 +803,12 @@
         updateLanguagePolicies();
         document.getElementById("language-review-status").textContent = "";
         if (data.difficulty === "easy") await loadLocalModels();
+        else await loadCopilotModels();
         if (levelDefaults[data.difficulty]) {
           await useRecommended();
         } else {
           roles.forEach((role) => Object.assign(state.config[role], selected[role]));
-          roles.forEach(fillRole);
+          roles.forEach(role => fillRole(role));
           roles.forEach(setHint);
           updateLevelStatus();
         }
@@ -1052,19 +1090,21 @@
           return;
         }
       }
+      const configureModels = ["generate", "run", "run-reference", "fix", "agent-run", "agent-loop", "agent-loop-resume"].includes(action);
+      let selections;
+      if (configureModels) {
+        try { selections = validatedRoleSelections(); }
+        catch (error) { document.getElementById("log").textContent = error.message; return; }
+      }
       setBusy(true);
       document.getElementById("activity-state").dataset.state = "running";
       document.getElementById("activity-state").textContent = "Starting: " + action;
       document.getElementById("save-status").textContent = "";
       try {
-        if (["generate", "run", "run-reference", "fix", "agent-run", "agent-loop", "agent-loop-resume"].includes(action)) {
+        if (configureModels) {
           await postJSON("/api/config", {
             difficulty: state.config.rule_difficulty,
-            adversary: readRole("adversary"),
-            critic: readRole("critic"),
-            verifier: readRole("verifier"),
-            dispute: readRole("dispute"),
-            target: readRole("target")
+            ...selections
           });
         }
         await postJSON("/api/job", {
@@ -1088,11 +1128,7 @@
       try {
         const data = await postJSON("/api/config", {
           difficulty: state.config.rule_difficulty,
-          adversary: readRole("adversary"),
-          critic: readRole("critic"),
-          verifier: readRole("verifier"),
-          dispute: readRole("dispute"),
-          target: readRole("target")
+          ...validatedRoleSelections()
         });
         ["adversary", "critic", "verifier", "dispute", "target"].forEach((role) => {
           state.config[role].provider = data.saved[role].provider;
@@ -1115,7 +1151,7 @@
         state.config[role].provider = defaults[role][0];
         state.config[role].model = defaults[role][1];
       });
-      roles.forEach(fillRole);
+      roles.forEach(role => fillRole(role));
       roles.forEach(setHint);
       updateLevelStatus();
       await save();
@@ -1155,10 +1191,11 @@
     async function boot() {
       state.config = await getJSON("/api/meta");
       if (state.config.rule_difficulty === "easy") await loadLocalModels();
+      else await loadCopilotModels();
       document.getElementById("automatic-reporting").textContent = state.config.automatic_reporting
         ? "Automatic local reporting is enabled: completed runs send rules, test cases and responses to Cliosight."
         : "Automatic local reporting is disabled. Completed runs remain local unless you explicitly send them.";
-      ["adversary", "critic", "verifier", "dispute", "target"].forEach(fillRole);
+      roles.forEach(role => fillRole(role));
       ["adversary", "critic", "verifier", "dispute", "target"].forEach(setHint);
       updateLevelStatus();
       renderRules();
@@ -1196,13 +1233,17 @@
     ["adversary", "critic", "verifier", "dispute", "target"].forEach((role) => {
       document.getElementById(role + "-choice").addEventListener("change", () => {
         toggleCustom(role);
-        roles.forEach(setHint);
-        updateLevelStatus();
+        refreshRoleChoices(role);
       });
-      document.getElementById(role + "-provider").addEventListener("change", () => { roles.forEach(setHint); updateLevelStatus(); });
-      document.getElementById(role + "-model").addEventListener("input", () => roles.forEach(setHint));
+      document.getElementById(role + "-provider").addEventListener("change", () => refreshRoleChoices(role));
+      document.getElementById(role + "-model").addEventListener("input", () => refreshRoleChoices(role));
     });
     document.getElementById("rule-difficulty").addEventListener("change", changeDifficulty);
+    setInterval(async () => {
+      if (!state.config || document.getElementById("save").disabled || levelProvider() === "ollama") return;
+      await loadCopilotModels();
+      refreshRoleChoices();
+    }, 300000);
     document.getElementById("rule-select").addEventListener("change", () => {
       if (ruleDirty() && !confirm("Discard unsaved rule changes?")) {
         document.getElementById("rule-select").value = state.rule.name;

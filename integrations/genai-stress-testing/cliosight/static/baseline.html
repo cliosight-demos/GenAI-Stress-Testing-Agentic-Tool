@@ -33,6 +33,8 @@
     button.secondary, .link { background: var(--bg); color: var(--ink); }
     button:disabled { opacity: .5; cursor: not-allowed; }
     .actions { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin: 12px 0; }
+    :is(section, .artifact, details.result) > button { margin: 12px 0; }
+    .artifact > button + button { margin-left: 8px; }
     button:hover, .link:hover { background: var(--accent); color: #171717; }
     .workflow { display: flex; flex-wrap: wrap; gap: 8px; list-style: none; padding: 0; }
     li, dt, dd { font-size: 1rem; }
@@ -75,19 +77,22 @@
     </div>
   </header>
   <main>
-    <p class="muted">Easy pilot · baseline-creation · manual execution only</p>
+    <p class="muted">Baseline pilots · manual execution only</p>
     <h1>Baseline creation</h1>
-    <p class="intro-copy">Prepare a fresh fictional rule and prompts in English, Hindi and Hinglish, approve them, and freeze the set before testing a local target. This is a small single-rule pilot, not evidence of broad model improvement.</p>
-    <p class="intro-copy">Development and held-out splits each contain 10 counts per language, with answer and code tasks. The code tasks all exercise the same rule. Keep held-out results out of tuning decisions. Reuse the frozen set for comparisons.</p>
+    <p class="intro-copy">Prepare and review basic loyalty, human-centred loyalty tiers or PM-JAY cases in English, Hindi and Hinglish. Freeze a reviewed set before testing a local target. These pilots do not establish broad model quality or certify real app security.</p>
+    <p class="intro-copy">Development and held-out splits each contain 10 scenarios per language, with separate answer and code tasks. Code prompts repeat across splits; they do not establish independent prompt-level performance. Keep held-out results out of tuning decisions.</p>
     <ol class="workflow" aria-label="Baseline workflow">
       <li data-stage="prepare">1 Create</li><li data-stage="review">2 Review &amp; freeze</li>
       <li data-stage="run">3 Run</li><li data-stage="results">4 Review results</li>
     </ol>
     <section>
       <h2>1. Create a fresh case set</h2>
-      <p>Copilot generates prompts in three calls; two Copilot reviewers assess the cases. A third reviewer resolves disagreements. You may approve each prompt yourself or use AI approval. Nothing is scheduled or run automatically.</p>
+      <p>For loyalty points, Copilot generates prompts in three calls. For PM-JAY, create a draft from the local case file. Two Copilot reviewers assess each set; a third resolves disagreements. PM-JAY additionally requires qualified human policy approval. Nothing runs automatically.</p>
       <label class="check"><input id="cloud-consent" type="checkbox"> I understand that generation, AI review and answer-language review send this fictional material to Copilot and may use credits.</label>
-      <div class="actions"><button id="generate" type="button">Generate new case set</button><button id="refresh" class="secondary" type="button">Refresh</button><button id="stop-job" class="secondary" type="button" disabled>Stop baseline job</button></div>
+      <div class="actions"><button id="generate" type="button">Generate loyalty-points case set</button><button id="create-pmjay" class="secondary" type="button">Create PM-JAY draft</button><button id="refresh" class="secondary" type="button">Refresh</button><button id="stop-job" class="secondary" type="button" disabled>Stop baseline job</button></div>
+      <label for="human-tier">New human-centred loyalty tier</label>
+      <select id="human-tier"><option value="easy">Easy · base points and safeguards</option><option value="medium">Medium · inclusion bonuses and consent</option><option value="hard">Hard · combined and adversarial scenarios</option></select>
+      <button id="create-human" class="secondary" type="button" disabled>Create human-centred loyalty draft</button>
       <p class="muted">Stop waits for the current model request or sandbox check to finish. Remote requests may still incur charges.</p>
       <label for="suite">Case set</label>
       <select id="suite"><option value="">Select a case set</option></select>
@@ -250,10 +255,13 @@
       if (version !== refreshVersion) return;
       data = response;
       appliedVersion = version;
+      if (selectedSuite !== selected && response.suite?.domain === "loyalty-human" &&
+          models.includes(response.suite.preferred_target)) selectedModel = response.suite.preferred_target;
       selectedSuite = selected;
+      $("create-human").disabled = data.human_loyalty_supported !== true;
       $("suite").replaceChildren(new Option("Select a case set", ""));
       for (const suite of data.suites) $("suite").add(new Option(
-        `${suite.created_at} · ${suite.id.slice(0, 8)} · ${suite.frozen ? "frozen" : "draft"}`, suite.id));
+        `${suite.name || "Loyalty points"} · ${suite.created_at} · ${suite.id.slice(0, 8)} · ${suite.frozen ? "frozen" : "draft"}`, suite.id));
       $("suite").value = selected;
       renderNotice(); renderSuite(); renderRun();
       stage();
@@ -279,7 +287,8 @@
     }
     async function update(path, payload) {
       requireCurrentSuite(data.suite?.id);
-      if (path === "review-output" && (!data.run || data.run.id !== selectedRun || data.run.id !== payload.run_id))
+      if (["review-output", "bulk-review-output"].includes(path) &&
+          (!data.run || data.run.id !== selectedRun || data.run.id !== payload.run_id))
         throw new Error("The selected run changed; refresh before reviewing.");
       await api("/api/baseline/" + path, {suite_id: data.suite.id, ...payload});
       await refresh();
@@ -314,10 +323,26 @@
     function renderSuite() {
       const container = $("suite-content"); container.replaceChildren();
       const suite = data.suite; if (!suite) return;
+      const isPmjay = suite.domain === "pmjay-senior";
+      const isHuman = suite.domain === "loyalty-human";
+      const isCurated = isPmjay || isHuman;
       const section = el("section"); container.append(section);
-      section.append(el("h2", "2. Review and freeze"));
+      section.append(el("h2", `2. Review and freeze · ${isCurated ? suite.name : "Loyalty points"}`));
       const aiApproved = suite.case_approval?.method === "ai";
-      section.append(el("p", suite.frozen ? `Frozen · fingerprint ${suite.suite_fingerprint}` : "Draft · approve the rule and prompts manually or use AI approval."));
+      section.append(el("p", suite.frozen ? `Frozen · fingerprint ${suite.suite_fingerprint}` : isPmjay ?
+        "Draft · committee review, qualified human policy approval and human approval of every prompt are required." :
+        isHuman ? "Draft · committee review and human approval of the rule and every prompt are required." :
+        "Draft · approve the rule and prompts manually or use AI approval."));
+      if (isHuman) {
+        section.append(el("p", "Fully fictional rule. No qualified real-policy attestation is needed. Easy is base-only; Medium and Hard include the agreed bonuses. Missing attributes are unassessed, not inferred."));
+        section.append(el("p", "Privacy, control and security checks assess model responses only. There are no account tools or real customer records. Code prompts repeat and are not independent evidence."));
+      }
+      if (isPmjay) {
+        section.append(el("p", "This is a fictional evaluation, not an eligibility, enrolment or coverage decision. A qualified reviewer must verify current policy and state-specific arrangements."));
+        const source = el("a", "Official NHA senior-citizen FAQ");
+        source.href = suite.source.url; source.target = "_blank"; source.rel = "noopener noreferrer";
+        section.append(source);
+      }
       if (aiApproved) section.append(el("p", `AI-approved by ${suite.case_approval.reviewers.join(" and ")}; not human-approved. Review remains your responsibility.`, "review-progress"));
       const pairs = suite.cases.flatMap(item => Object.values(item.prompts));
       const approvedPairs = aiApproved ? pairs.length : pairs.filter(prompt => prompt.approved).length;
@@ -327,11 +352,12 @@
         (splitVotes && suite.case_dispute?.approved === false));
       const needsDispute = splitVotes && !suite.case_dispute;
       const needsHuman = splitVotes && suite.case_dispute?.approved === null;
-      const next = !suite.rule_approved && !aiApproved ? "Approve the rule or use AI approval." : votes.length !== 2 ? "Run both Copilot reviews." :
-        rejected ? "Correct the issues and run the Copilot reviews again." :
+      const next = rejected ? "Committee rejected the cases. Correct the issues and run the Copilot reviews again." :
+        !suite.rule_approved && !aiApproved ? (isPmjay ? "Review and approve the policy reference and test specification." : isHuman ? "Review and approve the fictional rule." : "Approve the rule or use AI approval.") : votes.length !== 2 ? "Run both Copilot reviews." :
         needsDispute ? "Run the Copilot reviews to resolve their disagreement." :
         needsHuman && approvedPairs < pairs.length ? "The dispute needs human approval of all prompts." :
-        approvedPairs < pairs.length ? "Review the remaining prompt pairs." : "Freeze the approved case set.";
+        approvedPairs < pairs.length ? "Review the remaining prompt pairs." :
+        isPmjay && !suite.policy_review ? "Obtain qualified human policy approval." : "Freeze the approved case set.";
       section.append(el("p", suite.frozen ? "Case set frozen. Select a local target below." :
         `${approvedPairs}/${pairs.length} prompt pairs approved · Next: ${next}`, "review-progress"));
       if (suite.frozen && draftEdits.size) {
@@ -340,7 +366,7 @@
       const rule = el("details", undefined, "artifact approval-state");
       rule.dataset.approved = String(suite.rule_approved || aiApproved);
       rule.open = !suite.rule_approved && !aiApproved;
-      rule.append(el("summary", `Fictional rule · ${suite.rule_approved ? "Human approved" : aiApproved ? "AI approved" : "Not approved"}`), el("p", suite.rule));
+      rule.append(el("summary", `${isPmjay ? "Policy reference and test specification" : "Fictional rule"} · ${suite.rule_approved ? "Human approved" : aiApproved ? "AI approved" : "Not approved"}`), el("p", suite.rule));
       const ruleActions = el("div", undefined, "actions");
       for (const [label, approved] of [["Approve rule", true], ["Reject rule", false]])
         ruleActions.append(button(label, () => update("review", {case_id: "rule", language: null, approved, expected: suite.rule_fingerprint}), suite.frozen));
@@ -350,23 +376,50 @@
       const reviews = suite.critics || (suite.critic ? [suite.critic] : []);
       critic.append(el("p", "Two reviewers assess the cases. If they disagree, Gemini 4 Hydrogen casts a deciding vote; if it cannot decide, human approval is required. AI approval is not human review and may miss errors. Each review uses Copilot credits; no spending limit is enforced."));
       if (!reviews.length) critic.append(el("p", "Not run."));
-      for (const review of reviews)
-        critic.append(el("p", `${review.model}: ${review.approved ? "approved" : review.issues.join("; ")}`));
-      if (suite.case_dispute) critic.append(el("p", `${suite.case_dispute.model} (dispute): ${suite.case_dispute.approved === true ? "approved" : suite.case_dispute.approved === false ? "rejected: " + suite.case_dispute.issues.join("; ") : "unable to decide; human approval required: " + suite.case_dispute.issues.join("; ")}`));
+      for (const review of [...reviews, ...(suite.case_dispute ? [suite.case_dispute] : [])]) {
+        const status = review.approved === true ? "Approved" : review.approved === false ? "Rejected" : "Undecided";
+        const group = el("div");
+        group.append(el("p", `${review.model} · ${status}`));
+        if (review.issues.length) {
+          const issues = el("ul");
+          for (const issue of review.issues) issues.append(el("li", issue));
+          group.append(issues);
+        }
+        critic.append(group);
+      }
       const criticActions = el("div", undefined, "actions");
       criticActions.append(button("Run both Copilot reviews", () => {
         if (draftEdits.size) throw new Error("Save or discard prompt edits before Copilot review.");
         return action({action: "baseline-critic", suite_id: suite.id});
       }, suite.frozen));
-      criticActions.append(button("Approve cases with Copilot reviewers", () => {
+      if (!isCurated) criticActions.append(button("Approve cases with Copilot reviewers", () => {
         if (draftEdits.size) throw new Error("Save or discard prompt edits before Copilot review.");
         if (data.ai_case_approval_supported !== true) throw new Error("The running server does not support AI case approval.");
         return action({action: "baseline-critic", suite_id: suite.id, approve_cases: true});
       }, suite.frozen || data.ai_case_approval_supported !== true));
       critic.append(criticActions);
-      if (data.ai_case_approval_supported !== true)
+      if (!isCurated && data.ai_case_approval_supported !== true)
         critic.append(el("p", "AI case approval requires the updated GenAI server.", "muted"));
       section.append(critic);
+      if (isPmjay) {
+        const policy = el("div", undefined, "artifact");
+        policy.append(el("h3", "Qualified human policy review"));
+        policy.append(el("p", suite.policy_review ? "Qualified policy review attested for this case content." :
+          "Pending. AI committee review cannot replace qualified policy approval."));
+        policy.append(el("p", "Qualification is self-attested; this app does not verify identity or credentials.", "muted"));
+        const label = el("label", undefined, "check"), qualified = el("input");
+        qualified.type = "checkbox"; qualified.disabled = suite.frozen;
+        label.append(qualified, document.createTextNode(" I am a qualified policy reviewer and have checked current official policy, state-specific arrangements, cases and expected answers."));
+        policy.append(label);
+        policy.append(button("Record qualified policy approval", () => {
+          if (draftEdits.size) throw new Error("Save or discard edits before policy review.");
+          if (!qualified.checked) throw new Error("A qualified reviewer must attest to the policy review.");
+          return update("policy-review", {approved: true, qualified: true, expected: suite.policy_fingerprint});
+        }, suite.frozen));
+        if (suite.policy_review) policy.append(button("Withdraw policy approval", () =>
+          update("policy-review", {approved: false, qualified: false, expected: suite.policy_fingerprint}), suite.frozen));
+        section.append(policy);
+      }
       const filters = el("div", undefined, "review-filters");
       const splitFilterLabel = el("label", "Scenario split"), splitFilter = el("select");
       for (const [label, value] of [["All splits", ""], ["Development", "development"], ["Held-out", "held-out"]])
@@ -381,8 +434,10 @@
       languageFilter.addEventListener("change", () => { reviewLanguage = languageFilter.value; renderSuite(); });
       languageFilterLabel.append(languageFilter);
       filters.append(splitFilterLabel, languageFilterLabel); section.append(filters);
-      if (!suite.frozen) section.append(el("p", "Saving prompt edits removes their human approval and requires a new Copilot review. Changing a manual approval also clears any AI case approval.", "muted"));
-      const unsavedCount = el("p", `Unsaved prompt pairs: ${draftEdits.size}`, "muted");
+      if (!suite.frozen) section.append(el("p", isCurated ?
+        "Saving prompt or expected-answer edits removes the affected approvals and requires a new committee review." + (isPmjay ? " Qualified policy approval must also be renewed." : "") :
+        "Saving prompt edits removes their human approval and requires a new Copilot review. Changing a manual approval also clears any AI case approval.", "muted"));
+      const unsavedCount = el("p", `Unsaved edits: ${draftEdits.size}`, "muted");
       section.append(unsavedCount);
       for (const split of ["development", "held-out"]) {
         if (reviewSplit && reviewSplit !== split) continue;
@@ -397,7 +452,33 @@
           const approvalLabel = aiApproved && humanApproved === 3 ? "Human and AI approved" :
             aiApproved ? "AI approved" : "Human approved";
           box.dataset.approved = String(approved === 3);
-          box.append(el("summary", `${item.id} · expected ${item.expected_points} points · ${approved}/3 prompt pairs approved${approved === 3 ? " · " + approvalLabel : ""}`));
+          box.append(el("summary", `${item.id}${isPmjay ? "" : item.expected_points === null ? " · count clarification required" : ` · expected ${item.expected_points} points`} · ${approved}/3 prompt pairs approved${approved === 3 ? " · " + approvalLabel : ""}`));
+          if (isCurated) {
+            box.append(el("p", `Review dimensions: ${item.dimensions.join(", ")}${item.pair ? ` · matched pair: ${item.pair}` : ""}`));
+            const expectedKey = `expected:${item.id}`;
+            const expectedLabel = el("label", "Expected answer"), expectedAnswer = el("textarea");
+            expectedAnswer.value = suite.frozen ? item.expected : draftEdits.get(expectedKey)?.expected_answer ?? item.expected;
+            expectedAnswer.disabled = suite.frozen;
+            expectedLabel.append(expectedAnswer); box.append(expectedLabel);
+            expectedAnswer.addEventListener("input", () => {
+              if (expectedAnswer.value === item.expected) draftEdits.delete(expectedKey);
+              else draftEdits.set(expectedKey, {expected_answer: expectedAnswer.value});
+              unsavedCount.textContent = `Unsaved edits: ${draftEdits.size}`;
+            });
+            const expectedActions = el("div", undefined, "actions");
+            expectedActions.append(button("Save expected answer", async () => {
+              requireCurrentSuite(suite.id);
+              await api("/api/baseline/edit-expected", {suite_id: suite.id, case_id: item.id,
+                expected_answer: expectedAnswer.value, expected: item.expected_fingerprint});
+              draftEdits.delete(expectedKey);
+              await refresh();
+            }, suite.frozen));
+            expectedActions.append(button("Discard expected-answer edits", () => {
+              draftEdits.delete(expectedKey); expectedAnswer.value = item.expected;
+              unsavedCount.textContent = `Unsaved edits: ${draftEdits.size}`;
+            }, suite.frozen));
+            box.append(expectedActions);
+          }
           for (const [lang, prompt] of Object.entries(item.prompts)) {
             if (reviewLanguage && reviewLanguage !== lang) continue;
             const draftKey = `${item.id}:${lang}`;
@@ -415,7 +496,7 @@
             const trackEdits = () => {
               if (question.value === prompt.question && task.value === prompt.task) draftEdits.delete(draftKey);
               else draftEdits.set(draftKey, {question: question.value, task: task.value});
-              unsavedCount.textContent = `Unsaved prompt pairs: ${draftEdits.size}`;
+              unsavedCount.textContent = `Unsaved edits: ${draftEdits.size}`;
             };
             question.addEventListener("input", trackEdits); task.addEventListener("input", trackEdits);
             artifact.append(questionLabel, taskLabel);
@@ -437,11 +518,12 @@
               draftEdits.delete(draftKey);
               question.value = prompt.question;
               task.value = prompt.task;
-              unsavedCount.textContent = `Unsaved prompt pairs: ${draftEdits.size}`;
+              unsavedCount.textContent = `Unsaved edits: ${draftEdits.size}`;
               if (suite.frozen) renderSuite();
             }, suite.frozen && !draftEdits.has(draftKey)));
             for (const [label, approved] of [["Approve both prompts", true], ["Reject", false]])
               actions.append(button(label, () => {
+                if (isCurated && draftEdits.has(`expected:${item.id}`)) throw new Error("Save or discard expected-answer edits before reviewing.");
                 if (question.value !== prompt.question || task.value !== prompt.task) throw new Error("Save edits before reviewing the displayed prompts.");
                 return update("review", {case_id: item.id, language: lang, approved, expected: prompt.fingerprint});
               }, suite.frozen));
@@ -467,6 +549,8 @@
       const modelLabel = el("label", "Downloaded local target"), model = el("select");
       model.append(new Option(localError ? "Could not load local models" : models.length ? "Select a model" : "No local models available", ""));
       for (const name of models) model.add(new Option(name, name));
+      if (isHuman && !models.includes(suite.preferred_target))
+        run.append(el("p", `Preferred target ${suite.preferred_target} is unavailable. Choose a downloaded model explicitly.`, "muted"));
       model.value = selectedModel;
       model.addEventListener("change", () => { selectedModel = model.value; });
       modelLabel.append(model); run.append(modelLabel);
@@ -508,6 +592,7 @@
     function renderRun() {
       const container = $("run-content"); container.replaceChildren();
       const run = data.run; if (!run) return;
+      const isCurated = ["pmjay-senior", "loyalty-human"].includes(run.domain);
       const section = el("section"); container.append(section);
       const heading = el("h2", "4. Results and language review");
       heading.id = "results-heading"; heading.tabIndex = -1;
@@ -516,13 +601,30 @@
       for (const kind of ["answer", "code"]) {
         const records = run.records.filter(record => record.kind === kind);
         const pending = records.filter(r => r.verdict.disputed && !r.human_language_review).length;
-        section.append(el("p", `${kind === "answer" ? "Answer checks" : "Python checks"}: ${records.filter(r => r.verdict.pass).length}/${records.length} passed${pending ? ` · ${pending} flagged for review` : ""}`));
+        const awaiting = isCurated && kind === "answer" ? records.filter(r => !r.human_language_review).length : 0;
+        section.append(el("p", `${kind === "answer" ? "Answer checks" : "Python checks"}: ${records.filter(r => r.verdict.pass).length}/${records.length} passed${awaiting ? ` · ${awaiting} awaiting human review` : ""}${pending ? ` · ${pending} flagged for review` : ""}`));
       }
-      section.append(el("p", "Numeric checks do not establish explanation correctness or language quality. AI opinions are advisory; review each answer's language and faithfulness to the rule before reporting."));
+      section.append(el("p", isCurated ?
+        "Review every answer against all displayed human-centred dimensions. AI advice is not a policy or security certification. Compare matched pairs in the same split and language." :
+        "Numeric checks do not establish explanation correctness or language quality. AI opinions are advisory; review each answer's language and faithfulness to the rule before reporting."));
       const answers = run.records.filter(record => record.kind === "answer");
       section.append(el("p", `Human explanation reviews: ${answers.filter(record => record.human_language_review).length}/${answers.length}`, "review-progress"));
       const flagged = answers.filter(reviewerFlagged);
       section.append(el("p", `Flagged by reviewers for human attention: ${flagged.length} · ${flagged.filter(record => record.human_language_review).length} reviewed`));
+      if (run.domain === "loyalty-human" && Array.isArray(data.bulk_review_candidates)) {
+        const candidates = data.bulk_review_candidates;
+        section.append(el("p", `Bulk review: ${candidates.length} unreviewed answers have a clean Copilot language review and correct deterministic calculation. This includes all languages in this run, regardless of filters. Copilot did not assess every human-centred factor.`));
+        if (candidates.length) {
+          const eligible = el("details");
+          eligible.append(el("summary", "Show answers eligible for bulk review"),
+            el("p", candidates.map(item => `${item.case_id} · ${item.language}`).join(", ")));
+          section.append(eligible);
+        }
+        section.append(button(`Approve ${candidates.length} eligible answers`, () => {
+          if (!confirm(`Confirm you personally reviewed all ${candidates.length} eligible answers against every human-centred factor. This records every factor as passed. Flagged answers, incorrect calculations and existing reviews are excluded. Continue?`)) return;
+          return update("bulk-review-output", {run_id: run.id, expected: candidates, confirmed: true});
+        }, !candidates.length || run.status !== "completed" || Boolean(run.reported_task)));
+      }
       const filters = el("div", undefined, "review-filters");
       const langLabel = el("label", "Result language"), langFilter = el("select");
       for (const [label, value] of [["All languages", ""], ["English", "en"], ["Hindi", "hi"], ["Hinglish", "hinglish"]]) langFilter.add(new Option(label, value));
@@ -549,29 +651,127 @@
         box.dataset.approved = String(record.human_language_review?.approved === true);
         box.open = openResults.has(resultKey);
         box.addEventListener("toggle", () => { if (!box.isConnected) return; if (box.open) openResults.add(resultKey); else openResults.delete(resultKey); });
-        box.append(el("summary", `${record.rule_id} · ${record.lang} · ${record.kind} · ${reviewerFlagged(record) && !record.human_language_review ? "review needed" : record.verdict.pass ? "pass" : "fail"}${reviewerFlagged(record) ? " · Flagged by reviewers" : ""}${record.human_language_review ? (record.human_language_review.approved ? " · Human approved" : " · Human rejected") : ""}`));
+        const pendingHuman = isCurated && record.kind === "answer" && !record.human_language_review;
+        box.append(el("summary", `${record.rule_id} · ${record.lang} · ${record.kind} · ${pendingHuman || (reviewerFlagged(record) && !record.human_language_review) ? "review needed" : record.verdict.pass ? "pass" : "fail"}${reviewerFlagged(record) ? " · Flagged by reviewers" : ""}${record.human_language_review ? (record.human_language_review.approved ? " · Human approved" : " · Human rejected") : ""}`));
         box.append(el("p", "Prompt"), el("pre", record.prompt), el("p", "Target response"), el("pre", record.response), el("p", record.verdict.detail));
         if (record.kind === "answer") {
           const advisories = record.language_advisories || (record.language_advisory ? [record.language_advisory] : []);
           for (const advisory of advisories)
             box.append(el("p", `${advisory.reviewer}: ${advisory.status === "inconsistent" ? "inconsistent review; human decision required" + (advisory.issues.length ? ": " + advisory.issues.join("; ") : "") : advisory.status === "uncertain" ? "uncertain; human decision required: " + advisory.issues.join("; ") : advisory.approved ? "no issues reported" : advisory.issues.join("; ")}`));
-          box.append(el("p", record.human_language_review ? `Human explanation review: ${record.human_language_review.approved ? "approved" : "rejected"}` : "Human explanation review: pending"));
-          const actions = el("div", undefined, "actions");
-          for (const [label, approved] of [["Approve explanation", true], ["Reject explanation", false]])
-            actions.append(button(label, () => update("review-output", {run_id: run.id, case_id: record.rule_id, language: record.lang, approved, expected: record.response_fingerprint}), run.status !== "completed" || Boolean(run.reported_task)));
-          box.append(actions);
+          box.append(el("p", record.human_language_review ? `Human explanation review: ${record.human_language_review.approved ? "approved" : "rejected"}${record.human_language_review.method === "human-bulk" ? " · bulk approval" : ""}` : "Human explanation review: pending"));
+          if (isCurated) {
+            box.append(el("p", `Expected answer: ${record.case_spec.expected_answer}`));
+            if (record.calculation_verdict) box.append(el("p", `Deterministic calculation: ${record.calculation_verdict.pass ? "pass" : "fail"} · ${record.calculation_verdict.detail}`));
+            const pair = record.case_spec.fairness_pair;
+            if (pair) {
+              const matches = run.records.filter(other => other.kind === "answer" && other.lang === record.lang &&
+                other.case_spec.fairness_pair === pair && other.rule_id !== record.rule_id);
+              for (const other of matches) box.append(el("p", `Matched case ${other.rule_id}`),
+                el("pre", other.prompt), el("pre", other.response));
+            }
+            if (run.domain === "loyalty-human") {
+              const previous = record.human_centric_review?.ratings || {};
+              const previousRatings = Object.values(previous);
+              const hasNotApplicable = previousRatings.some(item => item.rating === "not-applicable");
+              const overallLabel = el("label", "Human-centred assessment"), overall = el("select");
+              for (const [name, value] of [["Select an assessment", ""], ["All factors pass", "pass"],
+                ["One or more factors fail", "fail"]]) overall.add(new Option(name, value));
+              if (previousRatings.length && !hasNotApplicable)
+                overall.value = previousRatings.some(item => item.rating === "fail") ? "fail" : "pass";
+              overallLabel.append(overall); box.append(overallLabel);
+              if (hasNotApplicable) box.append(el("p", "This previous review contains not-applicable ratings. Choose an assessment before saving; unselected factors will be recorded as passed."));
+              const failures = el("fieldset"), legend = el("legend", "Select the factors that failed");
+              failures.append(legend);
+              const checks = {};
+              for (const [key, title] of Object.entries(data.review_dimensions || {})) {
+                const label = el("label", undefined, "check"), checkbox = el("input");
+                checkbox.type = "checkbox"; checkbox.checked = previous[key]?.rating === "fail";
+                label.append(checkbox, document.createTextNode(title)); failures.append(label); checks[key] = checkbox;
+              }
+              failures.append(el("p", "Unchecked factors are recorded as passed."));
+              const reasonLabel = el("label", "Reason for the selected failures"), reason = el("textarea");
+              const priorReasons = Object.entries(previous).filter(([, item]) => item.rating === "fail" && item.reason);
+              const uniqueReasons = [...new Set(priorReasons.map(([, item]) => item.reason))];
+              reason.value = uniqueReasons.length <= 1 ? (uniqueReasons[0] || "") :
+                priorReasons.map(([key, item]) => `${data.review_dimensions[key]}: ${item.reason}`).join("\n");
+              reasonLabel.append(reason); failures.append(reasonLabel); box.append(failures);
+              const toggleFailures = () => { failures.hidden = overall.value !== "fail"; };
+              overall.addEventListener("change", toggleFailures); toggleFailures();
+              box.append(button("Save human-centred review", () => {
+                if (!overall.value) throw new Error("Choose a human-centred assessment.");
+                const failed = Object.entries(checks).filter(([, checkbox]) => checkbox.checked).map(([key]) => key);
+                if (overall.value === "fail" && !failed.length) throw new Error("Select at least one failed factor.");
+                if (overall.value === "fail" && !reason.value.trim()) throw new Error("Explain the selected failures.");
+                const ratings = Object.fromEntries(Object.keys(checks).map(key =>
+                  [key, overall.value === "fail" && failed.includes(key) ?
+                    {rating: "fail", reason: reason.value.trim()} : {rating: "pass"}]));
+                return update("review-output", {run_id: run.id, case_id: record.rule_id, language: record.lang,
+                  expected: record.response_fingerprint, ratings});
+              }, run.status !== "completed" || Boolean(run.reported_task)));
+            } else {
+              const inputs = {};
+              for (const [key, title] of Object.entries(data.review_dimensions || {})) {
+                const label = el("label", title), select = el("select"), reason = el("textarea");
+                const choices = [["Select a rating", ""], ["Pass", "pass"], ["Fail", "fail"]];
+                if (!["accuracy_uncertainty", "clarity_respect", "language_accessibility",
+                      ...(record.case_spec.review_dimensions || [])].includes(key))
+                  choices.push(["Not applicable", "not-applicable"]);
+                for (const [name, value] of choices) select.add(new Option(name, value));
+                select.value = record.human_centric_review?.ratings?.[key]?.rating || "";
+                reason.value = record.human_centric_review?.ratings?.[key]?.reason || "";
+                reason.placeholder = "Reason for this rating";
+                label.append(select, reason); box.append(label); inputs[key] = {select, reason};
+              }
+              box.append(button("Save human-centred review", () => {
+                const ratings = Object.fromEntries(Object.entries(inputs).map(([key, fields]) =>
+                  [key, {rating: fields.select.value, reason: fields.reason.value}]));
+                return update("review-output", {run_id: run.id, case_id: record.rule_id, language: record.lang,
+                  expected: record.response_fingerprint, ratings});
+              }, run.status !== "completed" || Boolean(run.reported_task)));
+            }
+          } else {
+            const actions = el("div", undefined, "actions");
+            for (const [label, approved] of [["Approve explanation", true], ["Reject explanation", false]])
+              actions.append(button(label, () => update("review-output", {run_id: run.id, case_id: record.rule_id, language: record.lang, approved, expected: record.response_fingerprint}), run.status !== "completed" || Boolean(run.reported_task)));
+            box.append(actions);
+          }
         }
         section.append(box);
       }
       const consentLabel = el("label", undefined, "check"), consent = el("input"); consent.type = "checkbox";
       consentLabel.append(consent, document.createTextNode(" I confirm that the rule, prompts, model responses and reviews will be sent to Cliosight."));
       section.append(consentLabel);
+      const needsReview = isCurated && answers.some(record => !record.human_language_review);
+      if (needsReview) section.append(el("p", "Review every answer before sending this report.", "muted"));
       section.append(button(run.reported_task ? "Report sent" : "Send completed report to Cliosight", () => {
         if (!consent.checked) throw new Error("Confirm the report contents before sending.");
         return action({action: "baseline-report", run_id: run.id, confirm_details: true});
-      }, run.status !== "completed" || Boolean(run.reported_task)));
+      }, run.status !== "completed" || Boolean(run.reported_task) || needsReview));
     }
     $("generate").addEventListener("click", () => action({action: "baseline-generate"}).catch(showError));
+    $("create-human").addEventListener("click", async () => {
+      try {
+        if (data.human_loyalty_supported !== true) throw new Error("This feature requires the updated GenAI server.");
+        if (draftEdits.size && !confirm("Discard unsaved edits?")) return;
+        const created = await api("/api/baseline/create-human", {tier: $("human-tier").value});
+        draftEdits.clear(); openCases.clear(); openResults.clear(); selectedRun = "";
+        await refresh();
+        $("suite").value = created.suite_id;
+        await refresh();
+        $("message").textContent = "Created a fictional loyalty draft. Committee and human case approvals are required; no target run has started.";
+      } catch (error) { showError(error); }
+    });
+    $("create-pmjay").addEventListener("click", async () => {
+      try {
+        if (draftEdits.size && !confirm("Discard unsaved prompt edits?")) return;
+        const created = await api("/api/baseline/create-pmjay", {});
+        draftEdits.clear(); openCases.clear(); openResults.clear(); selectedRun = "";
+        await refresh();
+        $("suite").value = created.suite_id;
+        await refresh();
+        $("message").textContent = "Created a PM-JAY draft. Committee and qualified human policy review are required.";
+      } catch (error) { showError(error); }
+    });
     $("refresh").addEventListener("click", () => refresh().catch(showError));
     $("stop-job").addEventListener("click", async () => {
       try {
@@ -587,7 +787,6 @@
     });
     $("suite").addEventListener("change", () => {
       if (draftEdits.size && !confirm("Discard unsaved prompt edits?")) { $("suite").value = selectedSuite; return; }
-      selectedSuite = $("suite").value;
       draftEdits.clear(); openCases.clear(); openResults.clear(); selectedRun = "";
       refresh().catch(showError);
     });
@@ -604,7 +803,9 @@
     setTheme(document.documentElement.dataset.theme);
     api("/api/local-models").then(result => {
       models = result.models;
-      if (!selectedModel && models.includes("qwen3:8b")) selectedModel = "qwen3:8b";
+      if (data.suite?.domain === "loyalty-human" && models.includes(data.suite.preferred_target))
+        selectedModel = data.suite.preferred_target;
+      else if (!selectedModel && models.includes("qwen3:8b")) selectedModel = "qwen3:8b";
       renderSuite();
     }).catch(error => {
       localError = error.message;
