@@ -15,6 +15,32 @@ an **instrument for achieving that goal**: it brings together multilingual
 stress testing, model evaluation and reporting to support better-informed
 model choices.
 
+
+## Solution overview and key features (tentative)
+
+- **Cliosight integration:** reporting and automation bring results together;
+  connecting them into an improvement loop is future work.
+- **Agent-to-agent reporting:** an optional A2A sender and validated receiver
+  transfer completed runs to Cliosight.
+- **Adaptive routing with SDK model discovery:** default-enabled,
+  review-gated routing covers local Cliosight row summaries and the GenAI
+  web-run answer verifier; the target stays fixed. Daily Copilot SDK discovery
+  refreshes available model choices, but catalog additions do not automatically
+  become approved routing candidates.
+- **Local and cloud models:** Ollama and GitHub Copilot models are available;
+  cloud hosting is a future deployment.
+- **Human-centered design:** review, consent, user control, privacy,
+  accessibility, security and fairness are considerations, not guarantees.
+- **GenAI assistance:** configuration and test-case generation, proposed
+  modifications and report summarization; AI-generated SQL is future work.
+- **Python and SDKs:** notebooks, Python functions, a Cliosight client and a
+  GenAI SDK; both SDKs are local, unpublished and still in development.
+- **Edge cases and traceability:** reviewed cases, boundaries, model identities,
+  results and decisions support investigation. Wider invalid-input, malformed
+  response, timeout and language-ambiguity coverage remains to be specified
+  and reviewed.
+
+
 ## Quick start: run and use the apps
 
 **Prerequisites:** Python 3.11+, Ollama with the selected models, Docker with
@@ -82,29 +108,6 @@ confirmed corrections to the source rule; use a copy when necessary. The
 Markdown report is local; sending results to Cliosight is separate and requires
 [A2A configuration](integrations/genai-stress-testing/docs/A2A_REPORTING_CLIENT.md).
 
-## Solution overview and key features (tentative system design decisions)
-
-- **Cliosight integration:** reporting and automation bring results together;
-  connecting them into an improvement loop is future work.
-- **Agent-to-agent reporting:** an optional A2A sender and validated receiver
-  transfer completed runs to Cliosight.
-- **Adaptive routing with SDK model discovery:** default-enabled,
-  review-gated routing covers local Cliosight row summaries and the GenAI
-  web-run answer verifier; the target stays fixed. Daily Copilot SDK discovery
-  refreshes available model choices, but catalog additions do not automatically
-  become approved routing candidates.
-- **Local and cloud models:** Ollama and GitHub Copilot models are available;
-  cloud hosting is a future deployment.
-- **Human-centered design:** review, consent, user control, privacy,
-  accessibility, security and fairness are considerations, not guarantees.
-- **GenAI assistance:** configuration and test-case generation, proposed
-  modifications and report summarization; AI-generated SQL is future work.
-- **Python and SDKs:** notebooks, Python functions, a Cliosight client and a
-  GenAI SDK; both SDKs are local, unpublished and still in development.
-- **Edge cases and traceability:** reviewed cases, boundaries, model identities,
-  results and decisions support investigation. Wider invalid-input, malformed
-  response, timeout and language-ambiguity coverage remains to be specified
-  and reviewed.
 
 ## Technology stack and system architecture
 
