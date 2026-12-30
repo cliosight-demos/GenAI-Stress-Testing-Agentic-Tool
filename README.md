@@ -3,7 +3,7 @@
 Team - Cliosight    
 Team member - Jigisha Aryya    
 Project status - Active development with Github copilot for IDE    
-<hr/><hr/>
+<hr/>
 
 This Cliosight app is a **smaller implementation of Template #6,
 [Data Engineering](https://cliosight.co.in/migration.html), from
