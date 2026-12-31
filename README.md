@@ -1,8 +1,9 @@
-# Cliosight and GenAI stress testing
+# Cliosight and GenAI stress testing 
 
-Team - Cliosight    
-Team member - Jigisha Aryya    
-Project status - Active development with Github copilot for IDE    
+Team - **Cliosight**     
+Team member - **Jigisha Aryya**  
+Project status - **Active development with GitHub Copilot for IDE**
+
 <hr/>
 
 This Cliosight app is a **smaller implementation of Template #6,
