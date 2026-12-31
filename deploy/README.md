@@ -1,4 +1,4 @@
-# GitHub and single-VM demo
+# Private VM deployment
 
 ## Before the first push
 
@@ -106,6 +106,122 @@ switch to a reviewed commit, rerun installation, reinstall the unit and
 restart both. For a clean dependency rebuild, move the stopped `.venv-linux`
 aside before reinstalling. Never move the live data into the checkout.
 
+## GenAI-enabled VM
+
+The base installation above deploys Cliosight only. Add the optional GenAI
+stress-testing UI, local Ollama targets and Copilot SDK using this section.
+This is a private, single-user VM setup reached through SSH port forwarding,
+not a public deployment. Do not expose ports 5000, 8765 or Ollama's 11434.
+
+### Hardware and model prerequisites
+
+The 4-vCPU, 16-GiB VM profile above is a starting point for the Cliosight
+reporting app, not a guarantee of usable local inference. Size the VM for the
+largest Ollama model you intend to run; GPU/VRAM availability, model
+quantization and concurrent workloads affect memory needs and performance.
+Validate each model on the chosen host before scheduling comparisons.
+
+Install Ollama for Linux using its
+[official installation instructions](https://github.com/ollama/ollama/blob/main/docs/linux.mdx).
+Keep the Ollama service on loopback and download only the reviewed target
+models you plan to compare:
+
+```sh
+ollama pull qwen3.6:27b
+ollama pull gemma3:4b
+ollama list
+```
+
+Confirm the selected Ollama service can see the downloaded models. The
+application rejects remote Ollama endpoints and does not download models on
+your behalf.
+
+### Install the GenAI environment and SDK
+
+Use the same dedicated, unprivileged Linux account that runs Cliosight. Install
+the current Copilot CLI for Linux using
+[GitHub's official instructions](https://docs.github.com/copilot/how-tos/set-up/install-copilot-cli),
+then sign in interactively as that account. The selected Copilot subscription
+must permit the models used by the reviewer committee; model calls send prompts
+to GitHub and may consume credits. Never place login credentials or tokens in
+the repository or shell history.
+
+Create a separate Python environment for GenAI and install the repository's
+pinned Copilot SDK dependency:
+
+```sh
+cd "$HOME/cliosight-demo/integrations/genai-stress-testing"
+python3.12 -m venv "$HOME/.venvs/cliosight-genai"
+"$HOME/.venvs/cliosight-genai/bin/python" -m pip install -r requirements.txt
+command -v copilot
+copilot login
+```
+
+Record and review the Copilot CLI version for this VM. The Python SDK is pinned
+by `requirements-copilot.txt`; the CLI is installed separately and is not
+managed by the base installer.
+
+Install Docker using its
+[official Ubuntu instructions](https://docs.docker.com/engine/install/ubuntu/),
+grant access only to the dedicated account that runs the GenAI checks, and
+pre-pull the exact offline sandbox image:
+
+```sh
+docker pull python@sha256:168d3a5d10f2152f8e8d77b6843ac82c22a846cfefeef7afdf9aa630404e82a7
+docker image inspect python@sha256:168d3a5d10f2152f8e8d77b6843ac82c22a846cfefeef7afdf9aa630404e82a7
+```
+
+Code checks use this image with networking disabled and do not pull images at
+run time. Docker group membership grants broad host access; treat the dedicated
+GenAI account accordingly.
+
+### Configure and run
+
+Add these entries to the private `~/.config/cliosight/demo.env` file used by
+the Cliosight services. Replace the sample account ID with the actual owner ID
+from the VM's database, and update the CLI path to the result of `command -v
+copilot`. Keep this file mode 600.
+
+```dotenv
+CLIOSIGHT_GENAI_PYTHON=/home/USERNAME/.venvs/cliosight-genai/bin/python
+CLIOSIGHT_GENAI_UI_OWNER_ID=1
+COPILOT_CLI_PATH=/home/USERNAME/.local/bin/copilot
+```
+
+`CLIOSIGHT_GENAI_PYTHON` lets the Cliosight worker call the SDK-enabled Python
+environment. Restart the web and worker units after changing `demo.env`:
+
+```sh
+systemctl --user restart cliosight@web cliosight@worker
+```
+
+Install the optional loopback-only GenAI UI service:
+
+```sh
+install -m 644 deploy/cliosight-genai@.service ~/.config/systemd/user/
+systemctl --user daemon-reload
+systemctl --user enable --now cliosight-genai@ui
+systemctl --user status cliosight-genai@ui --no-pager
+```
+
+Forward both application ports from your workstation. The local ports 5000
+and 8765 must be unused; stop local development servers first. Keep the
+application host name `127.0.0.1` so the shared sign-in cookie works:
+
+```sh
+ssh -N \
+  -L 127.0.0.1:5000:127.0.0.1:5000 \
+  -L 127.0.0.1:8765:127.0.0.1:8765 \
+  USERNAME@VM
+```
+
+Open `http://127.0.0.1:5000`, sign in to Cliosight, then open
+`http://127.0.0.1:8765`. The GenAI UI is owner-authenticated and bound to
+loopback on the VM. Verify model access with `ollama list`, Copilot login and
+discovery in the UI, and the sandbox image with `docker image inspect` before
+running evaluations. Never run baseline evaluations merely as a deployment
+health check; they call models and may incur Copilot usage.
+
 ## Boundaries and maintenance
 
 - Jupyter dependencies are installed, but Lab is not started. Shared notebook
@@ -118,8 +234,9 @@ aside before reinstalling. Never move the live data into the checkout.
   model. Nothing here downloads models or connects to cloud AI.
 - The optional [GenAI pipeline](../CLIOSIGHT_GUIDE.md#manual-genai-pipeline) additionally
   needs its Python 3.11+ dependencies, Docker image and authenticated Copilot
-  CLI. Set `CLIOSIGHT_GENAI_PYTHON` for a separate environment. This installer
-  does not provision them or schedule GenAI runs.
+  CLI. Set `CLIOSIGHT_GENAI_PYTHON` for a separate environment; see
+  [GenAI-enabled VM](#genai-enabled-vm) for setup. This installer does not
+  provision these dependencies or schedule GenAI runs.
 - Public HTTPS, reverse proxy, backups and live Linux verification are pending.
 - The lock targets Python dependencies, not OS packages. To refresh it after
   manifest changes use `uv` 0.13.15 and the command in the lock header. Review

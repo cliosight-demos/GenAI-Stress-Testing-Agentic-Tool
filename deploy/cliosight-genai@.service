@@ -1,0 +1,15 @@
+[Unit]
+Description=Cliosight GenAI stress-testing UI (%i)
+After=network.target cliosight@web.service
+
+[Service]
+WorkingDirectory=%h/cliosight-demo/integrations/genai-stress-testing
+EnvironmentFile=-%h/.config/cliosight/demo.env
+ExecStart=%h/.venvs/cliosight-genai/bin/python -m cliosight.cli ui --host 127.0.0.1 --port 8765
+Restart=on-failure
+RestartSec=5
+UMask=0077
+NoNewPrivileges=true
+
+[Install]
+WantedBy=default.target

@@ -168,4 +168,4 @@ Broader model research and OpenRouter/Hugging Face provider access are
 [Cliosight guide](CLIOSIGHT_GUIDE.md) ·
 [GenAI guide](integrations/genai-stress-testing/README.md) ·
 [API guide](docs/api-guide.md) ·
-[Deployment](deploy/README.md)
+[Private VM deployment: local Ollama + Copilot SDK](deploy/README.md#genai-enabled-vm)
