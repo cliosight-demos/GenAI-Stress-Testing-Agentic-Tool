@@ -439,13 +439,14 @@ button.danger, button.link.danger { color: var(--danger); }
 .action-row > span { margin-right: auto; color: var(--muted); }
 .action-row > .draft-source-label { width: min(100%, 22rem); margin: 0; }
 .draft-actions { align-items: flex-end; }
+#role-capture-cancel { margin: 12px 0; }
 
 .query-editors { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 1rem; align-items: start; }
 .query-editors textarea { width: 100%; }
 .query-editors > div > label { display: flex; align-items: center; min-height: 32px; margin: 0; }
 .json-formatter-heading { display: flex; align-items: center; justify-content: space-between; gap: .5rem; }
 .json-formatter-heading label { margin: 0; }
-.json-formatter-heading > div { display: flex; gap: .35rem; }
+.json-formatter-heading > div { display: flex; gap: .5rem; }
 button.icon-button, button.cell-copy {
   width: 32px; height: 32px; min-height: 32px; padding: 5px;
   border: 1px solid var(--line); background: transparent; color: var(--ink);
@@ -477,11 +478,11 @@ button.cell-copy { position: absolute; top: .25rem; right: .35rem; }
 table { width: 100%; border-collapse: collapse; font-size: .92rem; }
 th, td { padding: .6rem .65rem; border: 0; border-bottom: 1px solid var(--line); text-align: left; vertical-align: top; overflow-wrap: anywhere; }
 th { background: var(--soft); color: var(--ink); font-size: .85rem; font-weight: 700; }
-td.actions > * { display: inline-flex; vertical-align: middle; white-space: nowrap; margin: 0 10px 4px 0; }
+td.actions > * { display: inline-flex; vertical-align: middle; white-space: nowrap; margin: 0 10px 8px 0; }
 td.actions > :last-child { margin-right: 0; }
 td.actions { min-width: 10rem; text-align: right; }
 td.actions form.inline { display: inline-flex; align-items: center; }
-td.actions > .notebook-row-actions { display: flex; align-items: center; justify-content: flex-end; flex-wrap: wrap; gap: 4px 12px; margin: 0; white-space: normal; }
+td.actions > .notebook-row-actions { display: flex; align-items: center; justify-content: flex-end; flex-wrap: wrap; gap: 8px 12px; margin: 0; white-space: normal; }
 .notebook-row-actions > a { display: inline-flex; align-items: center; min-height: 40px; white-space: nowrap; }
 caption { padding: 8px; text-align: left; }
 
@@ -512,7 +513,7 @@ caption { padding: 8px; text-align: left; }
 .jupyter-admin { margin-block: 20px; }
 .jupyter-admin summary, details > summary { font-weight: 600; }
 .jupyter-admin form { margin-top: 16px; }
-.notebook-field { display: flex; align-items: center; gap: 6px; }
+.notebook-field { display: flex; align-items: center; gap: 8px; }
 .notebook-field input:not([type="checkbox"]) { width: 12rem; min-width: 0; margin: 0; }
 .notebook-field input:read-only { background: var(--soft); }
 .notebook-field button { min-width: 42px; padding: 8px; }
@@ -602,7 +603,7 @@ caption { padding: 8px; text-align: left; }
   header { gap: 10px 8px; padding-inline: 12px; }
   .brand { gap: 5px; font-size: 18px; }
   .brand-mark { width: 25px; height: 25px; font-size: 23px; }
-  .header-actions { gap: 4px; }
+  .header-actions { gap: 8px; }
   .header-genai-link { padding-inline: 6px; }
   .header-actions .header-signout { padding-inline: 6px; }
   .header-actions .user-chip { gap: 2px; }

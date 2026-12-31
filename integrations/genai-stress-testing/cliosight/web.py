@@ -33,7 +33,7 @@ RULE_PRESETS = {
 }
 DIFFICULTIES = ("custom", "easy", "medium", "hard")
 CLIOSIGHT_URL = "http://127.0.0.1:5000"
-STOPPABLE_BASELINE_ACTIONS = ("baseline-generate", "baseline-critic", "baseline-run")
+STOPPABLE_BASELINE_ACTIONS = ("baseline-generate", "baseline-critic", "baseline-run", "baseline-recheck")
 
 
 class NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -399,7 +399,14 @@ def run_action(action, payload):
         return
     if action == "baseline-run":
         baseline.run(APP.baseline_dir, payload["suite_id"], payload["split"], payload["model"],
-                     stop_requested=APP.job.stop_event.is_set, progress_callback=APP.job.set_progress)
+                     stop_requested=APP.job.stop_event.is_set, progress_callback=APP.job.set_progress,
+                     reviewers=payload["reviewers"])
+        return
+    if action == "baseline-recheck":
+        pmjay_baseline.recheck_flagged(
+            APP.baseline_dir, payload["run_id"], payload["reviewers"],
+            stop_requested=APP.job.stop_event.is_set,
+            progress_callback=APP.job.set_progress)
         return
     if action == "baseline-report":
         baseline.send_report(APP.baseline_dir, payload["run_id"])
@@ -560,13 +567,31 @@ def validate_verifier_routing(result):
     return result
 
 
+def validate_baseline_reviewers(reviewers):
+    reviewers = baseline.validate_committee(reviewers)
+    available = {choice["model"] for choice in model_discovery.copilot_choices(APP.model_discovery_path)["models"]}
+    if any(model not in available for model in reviewers):
+        raise ValueError("A selected baseline reviewer is unavailable in the Copilot catalog")
+    return reviewers
+
+
 def start_job(action, payload, route_verifier=None):
     if action not in ("generate", "approve", "ai-review", "run", "run-reference", "fix", "report", "send-report", "agent-run",
                       "agent-loop", "agent-loop-review", "agent-loop-resume", "baseline-generate",
-                      "baseline-critic", "baseline-run", "baseline-report"):
+                      "baseline-critic", "baseline-run", "baseline-report", "baseline-recheck"):
         raise ValueError("Unknown action")
-    if action in ("baseline-generate", "baseline-critic", "baseline-run") and payload.get("confirm_copilot") is not True:
+    if action in ("baseline-generate", "baseline-critic", "baseline-run", "baseline-recheck") and payload.get("confirm_copilot") is not True:
         raise ValueError("Confirm Copilot cloud usage and potential charges")
+    if action == "baseline-recheck":
+        state = baseline.load_run(APP.baseline_dir, payload.get("run_id"))
+        suite = baseline.load(APP.baseline_dir, state["suite_id"])
+        if (state["suite_id"] != payload.get("suite_id") or not pmjay_baseline.is_curated(suite)
+                or state.get("status") != "completed" or state.get("reported_task")):
+            raise ValueError("Recheck only completed, unreported curated runs")
+        payload = dict(payload)
+        payload["reviewers"] = validate_baseline_reviewers(payload.get("reviewers"))
+        if not pmjay_baseline.recheck_candidates(suite, state, payload["reviewers"]):
+            raise ValueError("No unreviewed flagged answers are eligible for reassessment")
     if action in ("baseline-critic", "baseline-run"):
         suite = baseline.load(APP.baseline_dir, payload.get("suite_id"))
         if action == "baseline-critic" and suite["frozen"]:
@@ -581,6 +606,10 @@ def start_job(action, payload, route_verifier=None):
             if payload.get("split") not in baseline.SPLITS:
                 raise ValueError("Choose development or held-out cases")
             models.validate_selection("target", "ollama", payload.get("model"))
+            payload = dict(payload)
+            profiles = baseline.reviewer_profiles(APP.baseline_dir)
+            payload["reviewers"] = validate_baseline_reviewers(
+                payload.get("reviewers", profiles[suite.get("tier", "easy")]))
     if action == "baseline-report":
         if payload.get("confirm_details") is not True:
             raise ValueError("Confirm that source rules, cases and responses will be sent to Cliosight")
@@ -752,9 +781,13 @@ class Handler(BaseHTTPRequestHandler):
                         "human_loyalty_supported": True,
                         "delete_run_supported": True, "delete_reported_run_supported": True,
                         "delete_completed_during_baseline_run_supported": True,
-                        "answer_reviewers": [baseline.VERIFIER]}
+                        "reviewer_profiles": baseline.reviewer_profiles(APP.baseline_dir),
+                        "review_policy": baseline.ANSWER_EVALUATION_POLICY}
+                data["answer_reviewers"] = data["reviewer_profiles"]["easy"]
+                data["reviewer_settings_fingerprint"] = baseline.fingerprint(data["reviewer_profiles"])
                 if suite_ids:
                     suite = baseline.load(APP.baseline_dir, suite_ids[0])
+                    data["answer_reviewers"] = data["reviewer_profiles"][suite.get("tier", "easy")]
                     suite["rule_fingerprint"] = baseline.fingerprint(suite["rule"])
                     if pmjay_baseline.is_curated(suite):
                         data["ai_case_approval_supported"] = False
@@ -839,6 +872,18 @@ class Handler(BaseHTTPRequestHandler):
                     suite = pmjay_baseline.prepare(APP.baseline_dir)
                     APP.job.revision += 1
                 self._json(201, {"suite_id": suite["id"]})
+                return
+            if path == "/api/baseline/reviewers":
+                if set(payload) != {"tier", "reviewers", "expected"}:
+                    raise ValueError("Provide the tier, reviewers and current settings fingerprint")
+                with APP.job.lock:
+                    if APP.job.running:
+                        raise RuntimeError("Wait for the running job to finish")
+                    reviewers = validate_baseline_reviewers(payload["reviewers"])
+                    profiles = baseline.save_reviewers(
+                        APP.baseline_dir, payload["tier"], reviewers, payload["expected"])
+                    APP.job.revision += 1
+                self._json(200, {"profiles": profiles})
                 return
             if path in ("/api/baseline/review", "/api/baseline/edit", "/api/baseline/edit-expected",
                         "/api/baseline/freeze",

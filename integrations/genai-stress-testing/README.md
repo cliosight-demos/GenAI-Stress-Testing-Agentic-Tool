@@ -73,7 +73,9 @@ The **Create baseline** page offers basic loyalty, human-centred loyalty tiers
 and PM-JAY senior-pathway sets. It is not a general rule selector.
 
 - Freeze reviewed development and held-out cases before running a local target.
-- Review every answer before sending its report to Cliosight.
+- Resolve required human reviews before sending a completed report to Cliosight;
+  decisive AI outcomes do not require individual human approval under the
+  current answer-review policy.
 - Use development cases for iteration. Keep held-out results out of tuning.
 - PM-JAY needs committee review, individual human approvals and qualified
   human policy approval. Qualifications are self-attested, not verified.
@@ -86,6 +88,59 @@ and PM-JAY senior-pathway sets. It is not a general rule selector.
 See the [baseline guide](GUIDE.md#baseline-creation) for approvals, costs,
 limits and reporting. PM-JAY cases are evaluation material, not eligibility
 or coverage decisions.
+
+### Baseline answer-review committee
+
+Every tier configures three distinct Copilot models in the Baseline UI.
+The defaults are **Gemini and Grok as independent reviewers**, with **Claude
+as the conditional adjudicator**. These are application-controlled calls:
+reviewers do not invoke one another or see one another's opinions.
+
+For each case/language, the generated Python response is sandbox-tested first.
+The separate natural-language answer then receives a deterministic calculation
+check, where available, **before AI review**. Passing the Python response does
+not establish that the separate answer is correct. PM-JAY answers have no
+deterministic numeric check.
+
+Each AI reviewer assesses result correctness and human factors separately,
+including unsupported assumptions, hallucinations, explanation faithfulness,
+language, fairness, privacy and safety. Its overall verdict passes only when
+both assessments pass, fails when either decisively fails, and is otherwise
+uncertain.
+
+**The current implementation always calls at least two AI reviewers**, even
+when the deterministic answer check has already failed:
+
+| Deterministic answer check | AI 1 | AI 2 | Next step / final outcome |
+| --- | --- | --- | --- |
+| Pass | Pass | Pass | Pass; skip AI 3 |
+| Pass | Fail | Fail | Fail; skip AI 3 |
+| Pass | Pass | Fail | AI 3 adjudicates |
+| Pass | Fail | Pass | AI 3 adjudicates |
+| Fail | Any | Any | Final outcome stays fail; two reviews still run, with AI 3 only for disagreement or uncertainty |
+
+When the first two overall verdicts agree decisively, their decision is final.
+Otherwise, AI 3's decisive pass/fail verdict settles the AI assessment. If AI 3
+is uncertain, human review is required **unless a deterministic failure already
+settles the response**. Without a deterministic answer check, the same
+two-reviewer agreement and conditional adjudication apply.
+
+A deterministic failure can never be overridden by AI or human approval.
+An AI reviewer can mistakenly say pass after that failure, but the final outcome
+still fails. AI diagnoses explain likely causes; they are not proof of bias or
+intent. Sandbox infrastructure errors fail the job rather than count as target
+failures.
+
+**No single-reviewer shortcut is implemented for deterministic fail -> AI 1
+fail.** That path still uses at least two reviewers. A full split therefore uses
+60-90 Copilot answer-review calls for 30 answers, in addition to 60 target calls
+for the separate answer and code responses.
+
+Reviewer profiles and order are configurable; each run snapshots its committee
+and policy. Rechecking flagged answers explicitly applies the current policy,
+preserves earlier assessments and human decisions, and does not rerun the target
+or submit a report. Existing runs retain their original review requirements
+unless explicitly rechecked. AI decisions never imply human approval.
 
 ## Manual Easy, Medium, Hard pipeline
 

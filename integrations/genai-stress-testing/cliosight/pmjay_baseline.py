@@ -379,7 +379,8 @@ def _case_spec(suite, case, language, kind, split, target_options):
     return spec
 
 
-def run(directory, suite, split, model, *, stop_requested=None, progress_callback=None):
+def run(directory, suite, split, model, *, stop_requested=None, progress_callback=None,
+        reviewers=None):
     if split not in baseline.SPLITS:
         raise ValueError("Choose development or held-out cases")
     if not suite["frozen"]:
@@ -390,6 +391,8 @@ def run(directory, suite, split, model, *, stop_requested=None, progress_callbac
             )):
         raise ValueError("The curated set lacks required committee or human approvals")
     baseline._check_stop(stop_requested)
+    reviewers = baseline.validate_committee(
+        baseline.reviewer_profiles(directory)[suite.get("tier", "easy")] if reviewers is None else reviewers)
     target_options = _target_options()
     digest = baseline._local_digest(model)
     baseline._check_stop(stop_requested)
@@ -399,6 +402,8 @@ def run(directory, suite, split, model, *, stop_requested=None, progress_callbac
         "id": run_id, "suite_id": suite["id"], "suite_fingerprint": suite["suite_fingerprint"],
         "tag": baseline.TAG, "domain": suite["domain"], "split": split, "target": "ollama:" + model,
         "model_digest": digest, "target_options": target_options, "status": "in_progress", "records": [],
+        "answer_reviewers": reviewers, "language_review_policy": baseline.ANSWER_EVALUATION_POLICY,
+        "answer_evaluation_policy": baseline.ANSWER_EVALUATION_POLICY,
     }
     if human_baseline.is_human(suite):
         state["tier"] = suite["tier"]
@@ -417,7 +422,7 @@ def run(directory, suite, split, model, *, stop_requested=None, progress_callbac
         if case["split"] != split:
             continue
         for language in baseline.LANGUAGES:
-            for kind in ("answer", "code"):
+            for kind in ("code", "answer"):
                 check_stop()
                 if _target_options() != target_options:
                     raise RuntimeError("Ollama target options changed during the baseline run")
@@ -432,19 +437,17 @@ def run(directory, suite, split, model, *, stop_requested=None, progress_callbac
                     raise RuntimeError("Ollama target options changed during the baseline run")
                 check_stop()
                 if kind == "answer":
-                    advisory = baseline._advisory(
-                        response, language, baseline.VERIFIER, spec["prompt"], rule=suite["rule"]
-                    )
-                    check_stop()
-                    flagged = advisory["approved"] is not True
-                    verdict = {
-                        "pass": False,
-                        "detail": "Pending human review of " + ", ".join(review_dimensions(suite).values()) + ".",
-                    }
-                    if flagged:
-                        verdict["disputed"] = True
-                    verification = {"method": "human-review-required", "language_review": "ai-advisory"}
-                    advisories = [advisory]
+                    calculation = (human_baseline.answer_verdict(response, case["expected_points"])
+                                   if human_baseline.is_human(suite) else None)
+                    evaluation = baseline.evaluate_answer(
+                        response, language, spec["prompt"], suite["rule"], reviewers,
+                        dimensions=review_dimensions(suite), expected=case["expected"],
+                        deterministic=calculation,
+                        stop_requested=check_stop)
+                    advisory, advisories = evaluation["language_advisory"], evaluation["language_advisories"]
+                    verdict = baseline.evaluated_verdict(evaluation)
+                    verification = {"method": "separate-result-and-human-factors",
+                                    "language_review": baseline.ANSWER_EVALUATION_POLICY}
                 else:
                     verdict = (
                         verify_code.verify(response, spec["function_name"], spec["checks"], require_int=True)
@@ -466,17 +469,18 @@ def run(directory, suite, split, model, *, stop_requested=None, progress_callbac
                     "language_advisories": advisories, "model_digest": digest,
                 }
                 if kind == "answer":
-                    record["reviewer_flagged_for_human_review"] = flagged
+                    record.update(evaluation)
                     record["human_reviewed"] = False
                     if human_baseline.is_human(suite):
-                        record["calculation_verdict"] = human_baseline.answer_verdict(response, case["expected_points"])
+                        record["calculation_verdict"] = calculation
                         record["verification"]["calculation"] = "deterministic-points"
                 state["records"].append(record)
                 baseline._write(path, state)
                 if progress_callback is not None:
                     progress_callback(len(state["records"]), total)
                 check_stop()
-                status = "REVIEW" if kind == "answer" else "PASS" if verdict["pass"] else "FAIL"
+                status = ("REVIEW" if kind == "answer" and baseline.requires_human_review(record)
+                          else "PASS" if verdict["pass"] else "FAIL")
                 print("%s %s %s %s" % (case["id"], language, kind, status), flush=True)
     check_stop()
     if baseline._local_digest(model) != digest:
@@ -549,10 +553,11 @@ def validate_records(suite, state):
             if record.get("calculation_verdict") != calculation:
                 raise ValueError("Loyalty calculation verdict does not match the response")
             calculation_pass = calculation["pass"]
+        baseline.validate_answer_reviews(record)
         review = record.get("human_centric_review")
         language_review = record.get("human_language_review")
         if review is None:
-            if language_review is not None or verdict["pass"]:
+            if language_review is not None or (verdict["pass"] and not baseline.separate_evaluation(record)):
                 raise ValueError("PM-JAY answer cannot pass without human review")
             continue
         if not isinstance(review, dict):
@@ -566,7 +571,9 @@ def validate_records(suite, state):
                 or not isinstance(language_review, dict)
                 or language_review.get("response_fingerprint") != review["response_fingerprint"]
                 or language_review.get("approved") is not approved
-                or verdict["pass"] is not (approved and calculation_pass)):
+                or verdict["pass"] is not (
+                    baseline.evaluated_verdict(record)["pass"] if baseline.separate_evaluation(record)
+                    else approved and calculation_pass)):
             raise ValueError("PM-JAY human review does not match the answer")
 
 
@@ -580,11 +587,14 @@ def _apply_review(record, ratings, approved, reviewed_at, *, method=None):
     record["human_centric_review"] = review
     record["human_language_review"] = language_review
     record["human_reviewed"] = True
-    record["verdict"]["pass"] = approved and record.get("calculation_verdict", {"pass": True})["pass"]
-    record["verdict"]["detail"] = (
-        "Human review passed all applicable dimensions."
-        if record["verdict"]["pass"] else "Human review or deterministic calculation found a failure."
-    )
+    if baseline.separate_evaluation(record):
+        record["verdict"] = baseline.evaluated_verdict(record)
+    else:
+        record["verdict"]["pass"] = approved and record.get("calculation_verdict", {"pass": True})["pass"]
+        record["verdict"]["detail"] = (
+            "Human review passed all applicable dimensions."
+            if record["verdict"]["pass"] else "Human review or deterministic calculation found a failure."
+        )
 
 
 def bulk_review_candidates(suite, state):
@@ -595,12 +605,13 @@ def bulk_review_candidates(suite, state):
     for record in state["records"]:
         advisory = record.get("language_advisory")
         if (record["kind"] != "answer" or record.get("human_language_review") is not None
+                or baseline.separate_evaluation(record)
                 or record.get("human_centric_review") is not None
                 or record.get("reviewer_flagged_for_human_review") is not False
                 or record.get("calculation_verdict", {}).get("pass") is not True
                 or not isinstance(advisory, dict) or advisory.get("approved") is not True
                 or advisory.get("issues") != [] or advisory.get("status") in ("inconsistent", "uncertain")
-                or record.get("language_advisories") != [advisory]):
+                or not _resolved_advisories(record)):
             continue
         candidates.append({
             "case_id": record["rule_id"], "language": record["lang"],
@@ -608,6 +619,73 @@ def bulk_review_candidates(suite, state):
             "review_fingerprint": baseline.fingerprint(record),
         })
     return candidates
+
+
+def _resolved_advisories(record):
+    advisory = record.get("language_advisory")
+    history = record.get("language_advisories")
+    if history == [advisory]:
+        return baseline.clean_advisory(advisory)
+    return (record.get("language_review_policy") == baseline.REVIEW_POLICY
+            and record.get("language_review_response_fingerprint") == baseline.fingerprint(record["response"])
+            and baseline.clean_advisory(advisory)
+            and advisory == baseline.majority_advisory(history))
+
+
+def recheck_candidates(suite, state, reviewers):
+    reviewers = baseline.validate_committee(reviewers)
+    if not is_curated(suite) or state.get("status") != "completed" or state.get("reported_task"):
+        return []
+    validate_records(suite, state)
+    return [
+        record for record in state["records"]
+        if record["kind"] == "answer" and record.get("reviewer_flagged_for_human_review") is True
+        and not record.get("human_language_review") and not record.get("human_centric_review")
+        and record.get("reviewer_recheck_config") != {"policy": baseline.ANSWER_EVALUATION_POLICY, "reviewers": reviewers}
+    ]
+
+
+def recheck_flagged(directory, run_id, reviewers, *, stop_requested=None, progress_callback=None):
+    state = baseline.load_run(directory, run_id)
+    suite = baseline.load(directory, state["suite_id"])
+    if not is_curated(suite) or state.get("status") != "completed" or state.get("reported_task"):
+        raise ValueError("Recheck only completed, unreported curated runs")
+    reviewers = baseline.validate_committee(reviewers)
+    candidates = recheck_candidates(suite, state, reviewers)
+    if not candidates:
+        raise ValueError("No unreviewed flagged answers are eligible for reassessment")
+    cleared = 0
+    for index, record in enumerate(candidates):
+        baseline._check_stop(stop_requested)
+        case = next(case for case in suite["cases"] if case["id"] == record["rule_id"])
+        evaluation = baseline.evaluate_answer(
+            record["response"], record["lang"], record["prompt"], suite["rule"],
+            reviewers, dimensions=review_dimensions(suite), expected=case["expected"],
+            deterministic=record.get("calculation_verdict"), stop_requested=stop_requested)
+        record.setdefault("language_review_history", []).append({
+            "advisory": record.get("language_advisory"),
+            "advisories": record.get("language_advisories", []),
+            "policy": record.get("language_review_policy", "legacy"),
+            "result_advisories": record.get("result_advisories", []),
+            "result_verdict": record.get("result_verdict"),
+            "answer_evaluation_policy": record.get("answer_evaluation_policy", "legacy"),
+            "overall_advisory": record.get("overall_advisory"),
+            "reviewer_committee": record.get("reviewer_committee"),
+        })
+        record.update(evaluation)
+        record["verdict"] = baseline.evaluated_verdict(record)
+        record["reviewer_recheck_config"] = {"policy": baseline.ANSWER_EVALUATION_POLICY, "reviewers": reviewers}
+        record["reviewer_rechecked_at"] = datetime.now(timezone.utc).isoformat()
+        if not record["human_review_required"]:
+            cleared += 1
+        record["verification"]["language_review"] = baseline.ANSWER_EVALUATION_POLICY
+        validate_records(suite, state)
+        baseline._write(Path(directory) / "runs" / (run_id + ".json"), state)
+        if progress_callback is not None:
+            progress_callback(index + 1, len(candidates))
+    print("Rechecked %d answers; cleared %d AI flags. Human assessments unchanged."
+          % (len(candidates), cleared), flush=True)
+    return state
 
 
 def bulk_review_output(directory, suite, state, expected, confirmed):

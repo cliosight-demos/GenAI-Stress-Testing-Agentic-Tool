@@ -225,6 +225,11 @@ class UiApi(unittest.TestCase):
         web.APP.reference_dir = os.path.join(self.tmp.name, "reference")
         web.APP.baseline_dir = os.path.join(self.tmp.name, "baseline")
         web.APP.model_discovery_path = Path(self.tmp.name) / "model-discovery.json"
+        reviewer_ids = {model for reviewers in web.baseline.REVIEW_DEFAULTS.values() for model in reviewers}
+        web.APP.model_discovery_path.write_text(json.dumps({"sources": {"copilot": {
+            "status": "ok", "last_success": datetime.now(timezone.utc).isoformat(),
+            "models": {model: {"id": model, "name": model} for model in reviewer_ids},
+        }}}), encoding="utf-8")
         web.APP.rules = os.path.join(self.tmp.name, "rules")
         os.makedirs(web.APP.rules)
         self.auth = patch.object(web, "authorize", return_value=200)
@@ -279,6 +284,7 @@ class UiApi(unittest.TestCase):
         self.assertEqual(error.exception.code, 403)
 
     def test_missing_copilot_catalog_reports_unavailable_without_shortlist(self):
+        web.APP.model_discovery_path.unlink()
         with self.assertRaises(urllib.error.HTTPError) as error:
             self._json("GET", "/api/copilot-models")
         self.assertEqual(error.exception.code, 503)
@@ -294,7 +300,7 @@ class UiApi(unittest.TestCase):
             self.assertIn("Baseline creation", response.read().decode())
         self.assertEqual(self._json("GET", "/api/baseline")[1]["suites"], [])
         self.assertEqual(self._json("GET", "/api/baseline")[1]["answer_reviewers"],
-                         ["gemini-4-hydrogen"])
+                         web.baseline.REVIEW_DEFAULTS["easy"])
         self.assertTrue(self._json("GET", "/api/baseline")[1]["delete_reported_run_supported"])
         with patch.object(web.baseline, "prepare") as prepare:
             with self.assertRaises(urllib.error.HTTPError) as error:
@@ -628,6 +634,81 @@ class UiApi(unittest.TestCase):
         self.assertIn("Prompt language", html)
         self.assertIn("Discard edits", html)
         self.assertIn("three calls", html)
+        self.assertIn("Every tier uses a three-model committee", html)
+        self.assertIn("Claude adjudicates only disagreement or uncertainty", html)
+        self.assertIn("60-90 Copilot answer-review calls", html)
+        self.assertIn("Result correctness:", html)
+        self.assertIn("Human factors:", html)
+
+    def test_baseline_reviewer_profiles_persist_validate_catalog_and_protect_running_jobs(self):
+        data = self._json("GET", "/api/baseline")[1]
+        self.assertEqual([len(data["reviewer_profiles"][tier]) for tier in ("easy", "medium", "hard")],
+                         [3, 3, 3])
+        payload = {"tier": "easy", "reviewers": ["grok-4.7", web.baseline.VERIFIER, "claude-sonnet-5.5"],
+                   "expected": data["reviewer_settings_fingerprint"]}
+        self.assertEqual(self._json("POST", "/api/baseline/reviewers", payload)[0], 200)
+        saved = self._json("GET", "/api/baseline")[1]
+        self.assertEqual(saved["reviewer_profiles"]["easy"], payload["reviewers"])
+        for invalid in (
+            payload, {**payload, "expected": saved["reviewer_settings_fingerprint"], "reviewers": ["unknown-model"]},
+            {**payload, "expected": saved["reviewer_settings_fingerprint"], "reviewers": ["grok-4.7"] * 2},
+        ):
+            with self.assertRaises(urllib.error.HTTPError) as caught:
+                self._json("POST", "/api/baseline/reviewers", invalid)
+            self.assertEqual(caught.exception.code, 400)
+        web.APP.job.running = True
+        with self.assertRaises(urllib.error.HTTPError) as caught:
+            self._json("POST", "/api/baseline/reviewers",
+                       {**payload, "expected": saved["reviewer_settings_fingerprint"]})
+        self.assertEqual(caught.exception.code, 409)
+
+    def test_baseline_recheck_requires_consent_and_matching_unreported_run(self):
+        state = {"suite_id": "suite", "status": "completed", "reported_task": None}
+        suite = {"domain": "loyalty-human"}
+        payload = {"action": "baseline-recheck", "suite_id": "suite", "run_id": "run"}
+        with patch.object(web.baseline, "load_run", return_value=state), \
+                patch.object(web.baseline, "load", return_value=suite):
+            with self.assertRaises(urllib.error.HTTPError) as caught:
+                self._json("POST", "/api/job", payload)
+            self.assertEqual(caught.exception.code, 400)
+            for overrides in ({"suite_id": "different"}, {}):
+                if not overrides:
+                    state["reported_task"] = "already-sent"
+                with self.assertRaises(urllib.error.HTTPError) as caught:
+                    self._json("POST", "/api/job", {**payload, "confirm_copilot": True, **overrides})
+                self.assertEqual(caught.exception.code, 400)
+
+    def test_baseline_jobs_snapshot_selected_or_saved_reviewers_without_inference(self):
+        suite = {"id": "suite", "domain": "loyalty-human", "tier": "medium", "frozen": True}
+        profiles = web.baseline.reviewer_profiles(web.APP.baseline_dir)
+        saved_reviewers = ["grok-4.7", web.baseline.VERIFIER, "claude-sonnet-5.5"]
+        web.baseline.save_reviewers(web.APP.baseline_dir, "medium", saved_reviewers,
+                                   web.baseline.fingerprint(profiles))
+        payload = {"action": "baseline-run", "suite_id": "suite", "split": "development",
+                   "model": "qwen3:8b", "confirm_copilot": True}
+        with patch.object(web.baseline, "load", return_value=suite), patch.object(web, "run_action") as action:
+            for selection, expected in (({}, saved_reviewers),
+                                        ({"reviewers": web.baseline.REVIEW_DEFAULTS["medium"]},
+                                         web.baseline.REVIEW_DEFAULTS["medium"])):
+                self.assertEqual(self._json("POST", "/api/job", {**payload, **selection})[0], 202)
+                self.assertIsNone(self._wait_job()["error"])
+                self.assertEqual(action.call_args.args[1]["reviewers"], expected)
+            for invalid in (["auto"], ["not-in-catalog"], ["grok-4.7"] * 2,
+                            [web.baseline.VERIFIER, "grok-4.7"],
+                            [web.baseline.VERIFIER, "grok-4.7", "not-in-catalog"]):
+                with self.assertRaises(urllib.error.HTTPError) as caught:
+                    self._json("POST", "/api/job", {**payload, "reviewers": invalid})
+                self.assertEqual(caught.exception.code, 400)
+            with patch.object(web.baseline, "load_run", return_value={
+                "suite_id": "suite", "status": "completed"
+            }), patch.object(web.pmjay_baseline, "recheck_candidates", return_value=[{}]):
+                reviewers = web.baseline.REVIEW_DEFAULTS["hard"]
+                self.assertEqual(self._json("POST", "/api/job", {
+                    "action": "baseline-recheck", "suite_id": "suite", "run_id": "run",
+                    "confirm_copilot": True, "reviewers": reviewers,
+                })[0], 202)
+                self.assertIsNone(self._wait_job()["error"])
+                self.assertEqual(action.call_args.args[1]["reviewers"], reviewers)
 
     def test_difficulty_restricts_configuration_and_jobs(self):
         preset_dir = os.path.join(web.APP.rules, "presets")

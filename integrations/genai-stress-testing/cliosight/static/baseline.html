@@ -20,6 +20,7 @@
     h1, h2, h3 { color: var(--ink); font-weight: 650; letter-spacing: -.035em; line-height: 1.2; }
     h1 { margin: 0 0 20px; font-size: clamp(42px, 5vw, 72px); letter-spacing: -.06em; }
     h2 { margin-top: 0; font-size: 22px; }
+    p { overflow-wrap: anywhere; }
     .intro-copy { max-width: 660px; color: var(--muted); }
     section, details.case, .result { border: 1px solid var(--line); border-radius: 6px; padding: 22px; margin: 20px 0; background: var(--bg); }
     summary { cursor: pointer; font-weight: 650; }
@@ -114,6 +115,23 @@
     let data = {}, models = [], selectedRun = "", polling = false, pollTimer = null, startingJob = false, lastSettledJob = null, refreshVersion = 0, appliedVersion = 0, localError = "";
     let reviewSplit = "", reviewLanguage = "", resultLanguage = "", resultKind = "", resultFlaggedOnly = false;
     let selectedModel = "", selectedSplit = "development", selectedSuite = "", currentJob = null;
+    let reviewerCatalog = [], reviewerCatalogError = "";
+    const reviewerDrafts = new Map();
+    function reviewerTier() { return data.suite?.tier || "easy"; }
+    function selectedReviewers() {
+      const tier = reviewerTier();
+      return (reviewerDrafts.get(tier) || data.reviewer_profiles?.[tier] || []).filter(Boolean);
+    }
+    function requireReviewers() {
+      const reviewers = selectedReviewers();
+      if (reviewerDrafts.has(reviewerTier()) && !reviewerDrafts.get(reviewerTier())[0])
+        throw new Error("Select the required first reviewer.");
+      if (reviewers.length !== 3 || new Set(reviewers).size !== 3)
+        throw new Error("Select two distinct reviewers and a third adjudicator.");
+      if (reviewers.some(model => !reviewerCatalog.some(entry => entry.model === model)))
+        throw new Error("A selected reviewer is unavailable. Check the Copilot catalog.");
+      return reviewers;
+    }
     const openCases = new Set(), openResults = new Set(), draftEdits = new Map();
     function el(tag, text, cls) {
       const node = document.createElement(tag);
@@ -130,6 +148,12 @@
       return record.kind === "answer" && (record.reviewer_flagged_for_human_review === true ||
         (record.reviewer_flagged_for_human_review === undefined && record.verdict.disputed === true));
     }
+    function needsHumanReview(record) {
+      return record.kind === "answer" && !record.human_language_review &&
+        (!["result-and-human-factors-v1", "two-plus-adjudicator-v1"].includes(record.answer_evaluation_policy) ||
+          record.human_review_required === true);
+    }
+    function outcome(value) { return value === true ? "pass" : value === false ? "fail" : "uncertain"; }
     function showError(error) {
       $("message").dataset.state = "failed";
       $("message").textContent = error.message || String(error);
@@ -161,6 +185,9 @@
     function syncRunButton() {
       const runButton = $("run-split");
       if (runButton) runButton.disabled = !data.suite?.frozen || !currentJob || currentJob.running || startingJob;
+      document.querySelectorAll("[data-reviewer-control]").forEach(node => {
+        node.disabled = !currentJob || currentJob.running || startingJob || !reviewerCatalog.length;
+      });
       const deleteButton = $("delete-run");
       if (deleteButton) {
         const reportedUnsupported = Boolean(data.run?.reported_task) && data.delete_reported_run_supported !== true;
@@ -183,7 +210,7 @@
     async function action(payload) {
       if (payload.action !== "baseline-generate") {
         requireCurrentSuite(payload.suite_id || data.suite?.id);
-        if (payload.action === "baseline-report" && (!data.run || data.run.id !== selectedRun || data.run.id !== payload.run_id))
+        if (["baseline-report", "baseline-recheck"].includes(payload.action) && (!data.run || data.run.id !== selectedRun || data.run.id !== payload.run_id))
           throw new Error("The selected run changed; refresh before reporting.");
       }
       if (payload.action !== "baseline-report") { requireCloud(); payload.confirm_copilot = true; }
@@ -541,11 +568,44 @@
       const run = el("section"); container.append(run);
       run.append(el("h2", "3. Run a frozen set"));
       run.append(el("p", "Start a one-time run after approving and freezing the case set. Development is selected by default; held-out cases remain separate. Nothing is scheduled or retried automatically."));
-      if (Array.isArray(data.answer_reviewers)) {
-        const count = data.answer_reviewers.length;
-        run.append(el("p", `One split runs 60 target calls and ${30 * count} Copilot language reviews (${count} per answer). Reviewer concerns require your review and are not counted as passes while pending. Python runs in the configured Docker sandbox.`));
-        run.append(el("p", `Answer-language ${count === 1 ? "reviewer" : "reviewers"}: ${data.answer_reviewers.join(" and ")} via Copilot.`));
+      const tier = reviewerTier(), reviewers = selectedReviewers();
+      run.append(el("h3", `Answer reviewers · ${tier} profile`));
+      run.append(el("p", "Every tier uses a three-model committee. By default, Gemini and Grok review independently; Claude adjudicates only disagreement or uncertainty. Configure all three slots. Two reviewers always assess each answer, even failed calculations, to diagnose likely causes. A deterministic failure cannot be overridden; uncertainty about its cause does not require human review. Otherwise human review is required only when the adjudicator cannot decide. AI decisions are never labelled human approval."));
+      const slots = reviewerDrafts.get(tier) || [...reviewers, "", ""].slice(0, 3);
+      for (let index = 0; index < 3; index++) {
+        const label = el("label", `Reviewer ${index + 1}${index === 2 ? " (adjudicator)" : " (always)"}`);
+        const select = el("select");
+        select.dataset.reviewerControl = "true";
+        select.add(new Option(index === 2 ? "Select an adjudicator" : "Select a reviewer", ""));
+        for (const entry of reviewerCatalog) {
+          if (entry.model === "auto") continue;
+          const option = new Option(entry.label, entry.model);
+          option.disabled = slots.some((model, other) => other !== index && model === entry.model);
+          select.add(option);
+        }
+        if (slots[index] && !reviewerCatalog.some(entry => entry.model === slots[index]))
+          select.add(new Option(`${slots[index]} · unavailable`, slots[index]));
+        select.value = slots[index] || "";
+        select.disabled = Boolean(currentJob?.running);
+        select.addEventListener("change", () => {
+          const next = [...slots]; next[index] = select.value; reviewerDrafts.set(tier, next);
+          renderSuite(); renderRun();
+        });
+        label.append(select); run.append(label);
       }
+      if (slots.filter(Boolean).length < 3)
+        run.append(el("p", "Complete all three reviewer slots before saving or running. Older short profiles are not automatically expanded.", "muted"));
+      if (reviewerCatalogError) run.append(el("p", reviewerCatalogError, "muted"));
+      run.append(el("p", "One split: 60 target calls + 60-90 Copilot answer-review calls (two per answer; a third only when needed). Generated code is sandbox-tested before the separate answer is evaluated. Code and answer outcomes remain separate. Review material is sent to Copilot and may consume credits."));
+      const saveReviewers = button("Save reviewers for this tier", async () => {
+        await api("/api/baseline/reviewers", {tier, reviewers: requireReviewers(),
+          expected: data.reviewer_settings_fingerprint});
+        reviewerDrafts.delete(tier); await refresh();
+        $("message").textContent = "Reviewer profile saved. Existing runs and reviews are unchanged.";
+      }, !currentJob || Boolean(currentJob.running) || startingJob || !reviewerCatalog.length);
+      saveReviewers.dataset.reviewerControl = "true";
+      run.append(saveReviewers);
+      if (reviewerDrafts.has(tier)) run.append(el("p", "Reviewer changes are not saved. A run uses the currently selected reviewers; save to keep this profile.", "muted"));
       const modelLabel = el("label", "Downloaded local target"), model = el("select");
       model.append(new Option(localError ? "Could not load local models" : models.length ? "Select a model" : "No local models available", ""));
       for (const name of models) model.add(new Option(name, name));
@@ -561,7 +621,8 @@
       splitLabel.append(split); run.append(splitLabel);
       const runButton = button("Run selected split once", () => {
         if (!model.value) throw new Error("Select a downloaded local target.");
-        return action({action: "baseline-run", suite_id: suite.id, split: split.value, model: model.value});
+        return action({action: "baseline-run", suite_id: suite.id, split: split.value, model: model.value,
+          reviewers: requireReviewers()});
       }, !suite.frozen || !currentJob || currentJob.running || startingJob);
       runButton.id = "run-split";
       run.append(runButton);
@@ -594,26 +655,37 @@
       const run = data.run; if (!run) return;
       const isCurated = ["pmjay-senior", "loyalty-human"].includes(run.domain);
       const section = el("section"); container.append(section);
-      const heading = el("h2", "4. Results and language review");
+      const heading = el("h2", "4. Results and human-factor review");
       heading.id = "results-heading"; heading.tabIndex = -1;
       section.append(heading);
       section.append(el("p", `${run.status} · ${run.split} · ${run.target} · model digest ${run.model_digest}`));
       for (const kind of ["answer", "code"]) {
         const records = run.records.filter(record => record.kind === kind);
         const pending = records.filter(r => r.verdict.disputed && !r.human_language_review).length;
-        const awaiting = isCurated && kind === "answer" ? records.filter(r => !r.human_language_review).length : 0;
+        const awaiting = records.filter(needsHumanReview).length;
         section.append(el("p", `${kind === "answer" ? "Answer checks" : "Python checks"}: ${records.filter(r => r.verdict.pass).length}/${records.length} passed${awaiting ? ` · ${awaiting} awaiting human review` : ""}${pending ? ` · ${pending} flagged for review` : ""}`));
       }
       section.append(el("p", isCurated ?
-        "Review every answer against all displayed human-centred dimensions. AI advice is not a policy or security certification. Compare matched pairs in the same split and language." :
-        "Numeric checks do not establish explanation correctness or language quality. AI opinions are advisory; review each answer's language and faithfulness to the rule before reporting."));
+        "Two independent reviewers assess correctness, assumptions and human factors. Agreement is final; otherwise the third reviewer adjudicates. Deterministic failures remain failures regardless of AI diagnosis. Prior runs retain their original evaluation policy. AI assessment is not policy or security certification." :
+        "Numeric correctness does not establish language quality. New runs evaluate them separately; legacy runs retain their original human-review requirements."));
       const answers = run.records.filter(record => record.kind === "answer");
-      section.append(el("p", `Human explanation reviews: ${answers.filter(record => record.human_language_review).length}/${answers.length}`, "review-progress"));
+      section.append(el("p", `Recorded human reviews: ${answers.filter(record => record.human_language_review).length} · ${answers.filter(needsHumanReview).length} required reviews outstanding`, "review-progress"));
       const flagged = answers.filter(reviewerFlagged);
       section.append(el("p", `Flagged by reviewers for human attention: ${flagged.length} · ${flagged.filter(record => record.human_language_review).length} reviewed`));
+      const recheckable = flagged.filter(record => !record.human_language_review && !record.human_centric_review &&
+        (record.reviewer_recheck_config?.policy !== data.review_policy ||
+          JSON.stringify(record.reviewer_recheck_config?.reviewers) !== JSON.stringify(selectedReviewers())));
+      if (isCurated) {
+        section.append(button(`Recheck ${recheckable.length} flagged answers with selected reviewers`, () => {
+          const reviewers = requireReviewers();
+          if (!confirm(`Send ${recheckable.length} answers to the committee ${reviewers.join(", ")}? This uses ${2 * recheckable.length}-${3 * recheckable.length} Copilot calls and may consume credits. Existing human reviews and deterministic failures will be preserved.`)) return;
+          return action({action: "baseline-recheck", suite_id: data.suite.id, run_id: run.id, reviewers});
+        }, !recheckable.length || run.status !== "completed" || Boolean(run.reported_task) || currentJob?.running || !reviewerCatalog.length));
+        section.append(el("p", "Rechecking uses two-reviewer agreement, then third-reviewer adjudication only if needed. Failed calculations can receive AI diagnosis but can never become passes. Human review is required only when the adjudicator cannot decide and no deterministic failure already settles the response. Previous assessments and human decisions are preserved."));
+      }
       if (run.domain === "loyalty-human" && Array.isArray(data.bulk_review_candidates)) {
         const candidates = data.bulk_review_candidates;
-        section.append(el("p", `Bulk review: ${candidates.length} unreviewed answers have a clean Copilot language review and correct deterministic calculation. This includes all languages in this run, regardless of filters. Copilot did not assess every human-centred factor.`));
+        section.append(el("p", `Bulk review: ${candidates.length} unreviewed answers have a passing AI review decision and correct deterministic calculation. This includes all languages in this run, regardless of filters. AI did not assess every human-centred factor.`));
         if (candidates.length) {
           const eligible = el("details");
           eligible.append(el("summary", "Show answers eligible for bulk review"),
@@ -651,14 +723,36 @@
         box.dataset.approved = String(record.human_language_review?.approved === true);
         box.open = openResults.has(resultKey);
         box.addEventListener("toggle", () => { if (!box.isConnected) return; if (box.open) openResults.add(resultKey); else openResults.delete(resultKey); });
-        const pendingHuman = isCurated && record.kind === "answer" && !record.human_language_review;
+        const pendingHuman = needsHumanReview(record);
         box.append(el("summary", `${record.rule_id} · ${record.lang} · ${record.kind} · ${pendingHuman || (reviewerFlagged(record) && !record.human_language_review) ? "review needed" : record.verdict.pass ? "pass" : "fail"}${reviewerFlagged(record) ? " · Flagged by reviewers" : ""}${record.human_language_review ? (record.human_language_review.approved ? " · Human approved" : " · Human rejected") : ""}`));
         box.append(el("p", "Prompt"), el("pre", record.prompt), el("p", "Target response"), el("pre", record.response), el("p", record.verdict.detail));
         if (record.kind === "answer") {
+          if (["result-and-human-factors-v1", "two-plus-adjudicator-v1"].includes(record.answer_evaluation_policy)) {
+            const result = record.result_verdict;
+            box.append(el("p", `Result correctness: ${outcome(result.pass)} · ${result.passes}/${result.vote_count} pass votes${result.deterministic === null ? " · no deterministic answer check" : ` · deterministic ${outcome(result.deterministic)} (failure cannot be overridden)`}.`));
+            const factors = record.human_language_review?.approved ?? record.language_advisory.approved;
+            box.append(el("p", `Human factors: ${outcome(factors)} · ${needsHumanReview(record) ? "human review required" : record.human_language_review ? "human decision recorded" : "AI assessment; human review optional"}.`));
+            for (const review of record.result_advisories)
+              box.append(el("p", `${review.reviewer} · result: ${outcome(review.approved)}${review.issues.length ? " · " + review.issues.join("; ") : ""}`));
+          }
+          if (record.answer_evaluation_policy === "two-plus-adjudicator-v1") {
+            const decision = record.overall_advisory;
+            box.append(el("p", `Committee decision: ${outcome(decision.approved)} · ${decision.decision_source} · ${decision.reviewer_count} reviewers used. A deterministic failure remains final even if the AI diagnosis is uncertain.`));
+          }
+          if (record.language_review_policy === "majority-v1") {
+            const decision = record.language_advisory;
+            box.append(el("p", `Human-factor AI decision: ${decision.passes}/${decision.reviewer_count} pass votes · ${decision.approved === true ? "majority pass" : decision.approved === false ? "majority fail" : "split or uncertain; human review required"}.`));
+          }
+          if (record.language_review_history?.length) {
+            const history = el("details");
+            history.append(el("summary", "Previous AI reviews"),
+              el("pre", JSON.stringify(record.language_review_history, null, 2)));
+            box.append(history);
+          }
           const advisories = record.language_advisories || (record.language_advisory ? [record.language_advisory] : []);
           for (const advisory of advisories)
-            box.append(el("p", `${advisory.reviewer}: ${advisory.status === "inconsistent" ? "inconsistent review; human decision required" + (advisory.issues.length ? ": " + advisory.issues.join("; ") : "") : advisory.status === "uncertain" ? "uncertain; human decision required: " + advisory.issues.join("; ") : advisory.approved ? "no issues reported" : advisory.issues.join("; ")}`));
-          box.append(el("p", record.human_language_review ? `Human explanation review: ${record.human_language_review.approved ? "approved" : "rejected"}${record.human_language_review.method === "human-bulk" ? " · bulk approval" : ""}` : "Human explanation review: pending"));
+            box.append(el("p", `${advisory.reviewer}: ${advisory.status === "inconsistent" ? "inconsistent assessment" + (advisory.issues.length ? ": " + advisory.issues.join("; ") : "") : advisory.status === "uncertain" ? "uncertain assessment: " + advisory.issues.join("; ") : advisory.approved ? "no issues reported" : advisory.issues.join("; ")}`));
+          box.append(el("p", record.human_language_review ? `Human explanation review: ${record.human_language_review.approved ? "approved" : "rejected"}${record.human_language_review.method === "human-bulk" ? " · bulk approval" : ""}` : needsHumanReview(record) ? "Human explanation review: required" : "Human explanation review: optional; no human approval recorded"));
           if (isCurated) {
             box.append(el("p", `Expected answer: ${record.case_spec.expected_answer}`));
             if (record.calculation_verdict) box.append(el("p", `Deterministic calculation: ${record.calculation_verdict.pass ? "pass" : "fail"} · ${record.calculation_verdict.detail}`));
@@ -741,8 +835,8 @@
       const consentLabel = el("label", undefined, "check"), consent = el("input"); consent.type = "checkbox";
       consentLabel.append(consent, document.createTextNode(" I confirm that the rule, prompts, model responses and reviews will be sent to Cliosight."));
       section.append(consentLabel);
-      const needsReview = isCurated && answers.some(record => !record.human_language_review);
-      if (needsReview) section.append(el("p", "Review every answer before sending this report.", "muted"));
+      const needsReview = answers.some(needsHumanReview);
+      if (needsReview) section.append(el("p", "Complete required human-factor reviews before sending this report. Legacy answers retain their original review requirements.", "muted"));
       section.append(button(run.reported_task ? "Report sent" : "Send completed report to Cliosight", () => {
         if (!consent.checked) throw new Error("Confirm the report contents before sending.");
         return action({action: "baseline-report", run_id: run.id, confirm_details: true});
@@ -790,7 +884,9 @@
       draftEdits.clear(); openCases.clear(); openResults.clear(); selectedRun = "";
       refresh().catch(showError);
     });
-    window.addEventListener("beforeunload", event => { if (draftEdits.size) event.preventDefault(); });
+    window.addEventListener("beforeunload", event => {
+      if (draftEdits.size || reviewerDrafts.size) event.preventDefault();
+    });
     const themeToggle = $("theme-toggle");
     function setTheme(theme) {
       const dark = theme === "dark";
@@ -811,6 +907,13 @@
       localError = error.message;
       renderSuite();
       showError(new Error("Local model list unavailable: " + error.message));
+    });
+    api("/api/copilot-models").then(result => {
+      reviewerCatalog = result.models; reviewerCatalogError = result.error || "";
+      renderSuite(); renderRun();
+    }).catch(error => {
+      reviewerCatalogError = "Copilot reviewer catalog unavailable: " + error.message;
+      renderSuite(); renderRun(); showError(error);
     });
     refresh().then(poll).catch(showError);
   </script>

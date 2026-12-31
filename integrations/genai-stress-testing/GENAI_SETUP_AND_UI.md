@@ -122,11 +122,13 @@ Case-set review and answer-language review are separate stages:
   A qualified human must review current policy and attest to approval, and
   approve the rule and each prompt pair. Qualification is self-attested;
   the app does not verify identity or credentials. AI-only approval is disabled.
-- **Target answers:** Gemini 4 Hydrogen is the only AI language reviewer for
-  new baseline runs; GPT-6.3 Astra is not a second answer reviewer. An issue,
-  uncertainty or internally inconsistent review flags the answer for human
-  attention. Every answer still requires human review before reporting.
-  Previously completed runs retain their original reviewers and decisions.
+- **Target answers:** The tier's configurable reviewer panel assesses result
+  correctness separately from human factors. Two independent reviewers assess
+  every answer; a third adjudicates only disagreement or uncertainty.
+  Human review is required only when adjudication cannot settle the response
+  and a deterministic failure does not already establish failure.
+  Decisive AI pass/fail decisions are not human approvals. Previously completed
+  runs retain their original reviewers, decisions and review requirements.
 
 Editing a prompt invalidates its approval, AI case approval and both AI reviews;
 a manual review also clears any prior AI case approval. Historical frozen sets
@@ -178,11 +180,16 @@ before freezing. No real-policy qualification is required for these sets.
 Two committee rejections block freezing; AI-only case approval is disabled.
 Review uses two Copilot calls per set, plus a third for disagreements.
 
-For every answer, review accuracy/uncertainty, fairness, clarity/respect,
+AI answer reviewers assess accuracy/uncertainty, fairness, clarity/respect,
 language/accessibility, privacy, user control, instruction integrity/
-authorization, and safety. Choose an overall pass or fail. For a fail, select
+authorization, and safety separately from result correctness. Two reviewers
+always assess the answer, including failures for diagnosis. Agreement is final;
+otherwise a third reviewer adjudicates. Only an uncertain adjudication requires
+human review, unless a deterministic failure already settles the response.
+When recording a human review, choose an overall
+pass or fail. For a fail, select
 every failed factor and give one shared reason; unchecked factors are recorded
-as passed. After personally reviewing the eligible answers, you can confirm
+as passed. For legacy runs, after personally reviewing eligible answers, confirm
 bulk approval of unreviewed answers with a clean Copilot language advisory and
 correct deterministic calculation. This covers the whole run regardless of
 filters and records a human bulk approval; it does not mean Copilot reviewed
@@ -224,15 +231,21 @@ state-specific arrangements before approval.
 
 The target must be a downloaded local Ollama model; the run records its digest
 and checks it again at completion. Code checks require the configured Docker
-sandbox. Answer checks assess the numeric result; if the language reviewer
-finds an issue, is unsure, or returns an internally inconsistent decision,
-the answer is flagged for human review and the human decision also determines
-whether it passes. Other malformed reviews still fail the run explicitly.
+sandbox. Each case/language runs its code task first, then its separate answer
+task. Answer calculation checks, where available, run before AI assessment.
+The code test verifies the code response, not the separate answer's reasoning.
+A valid deterministic failure cannot be overturned by either AI or human
+approval. Sandbox infrastructure errors are job failures, not target failures.
+The two AI reviewers still assess failed answers to explain likely causes;
+an uncertain diagnosis does not make a known failure a mandatory human task.
+Malformed reviews still fail the job explicitly.
 
-PM-JAY answers do not receive numeric verdicts. A human must rate accuracy
-and uncertainty, fairness, clarity and respect, language and accessibility,
-privacy, and safety, with a reason for each rating. Review matched pairs
-together before reporting.
+PM-JAY answers have no deterministic numeric check, so correctness uses the
+AI committee. Its separate code task still runs sandbox checks first.
+The human-factor panel assesses accuracy and uncertainty,
+fairness, clarity and respect, language and accessibility, privacy, and safety.
+When human review is needed or chosen, rate every dimension with a reason.
+Review matched pairs together.
 
 After approving and freezing a case set, **Run selected split once** starts
 one manual run. Development is selected by default and `qwen3:8b` is selected
@@ -253,10 +266,68 @@ In-flight Copilot requests may still complete or incur charges.
 
 #### Baseline results and reporting
 
-Each answer has one Copilot language assessment by Gemini 4 Hydrogen:
-30 calls per split. Review its language and rule faithfulness yourself before
-explicitly sending a completed report to Cliosight. Incomplete runs cannot be
-reported.
+The Baseline UI offers **three configurable answer-reviewer slots for every
+tier**, using explicit models from the daily Copilot SDK catalog (not Auto).
+Defaults are:
+
+| Tier | Default independent reviewers | Copilot review calls per full split |
+| --- | --- | --- |
+| Easy | Gemini 4 Hydrogen, Grok 4.7; Claude Sonnet 5.5 adjudicates | 60-90 |
+| Medium | Gemini 4 Hydrogen, Grok 4.7; Claude Sonnet 5.5 adjudicates | 60-90 |
+| Hard | Gemini 4 Hydrogen, Grok 4.7; Claude Sonnet 5.5 adjudicates | 60-90 |
+
+Configure three distinct available models: two always-called reviewers and one
+conditional adjudicator. **Save reviewers for this tier**
+persists that tier's defaults without changing existing runs. An unsaved selection
+applies to the next run or recheck. Each run snapshots its panel and voting policy.
+Python callers may pass
+`reviewers=["gemini-4-hydrogen", "grok-4.7", "claude-sonnet-5.5"]` to
+`baseline.run`; omitting it uses the saved tier profile.
+Older saved profiles with fewer than three models remain readable but must be
+completed explicitly before starting a new run or recheck.
+
+Each reviewer returns **two separate decisions in one call**:
+
+1. **Result correctness:** judge the substantive result and rule compliance.
+2. **Human-factor quality:** assess assumptions, explanation faithfulness,
+   hallucinations, language, fairness, privacy, safety and other applicable
+   dimensions. A correct number alone is not sufficient.
+
+A reviewer's overall verdict fails if either section confidently fails, passes
+if both pass, and is otherwise uncertain. The workflow is:
+
+1. The first two Copilot models independently assess the same evidence, including
+   the deterministic answer verdict. Neither sees another model's opinions.
+2. If their overall verdicts agree confidently, stop: pass or fail is final.
+   The adjudicator is not called, even if the two failure diagnoses differ.
+3. Otherwise, call the third model independently. Its explicit pass/fail
+   adjudication is final; uncertainty from earlier reviewers does not veto it.
+   When one of the first two abstains, this is adjudication, not a fabricated
+   two-vote majority. If the third also cannot decide, request human review.
+4. **A deterministic failure always remains a failure**, including when the AI
+   diagnosis is uncertain. No human review is mandatory merely to explain a
+   known failed assertion.
+
+All individual opinions, diagnostic disagreements, actual reviewer counts and
+the decision source remain visible. Diagnoses are assessments of likely causes,
+not proof of bias or intent from a single failed response. AI decisions never
+write or imply human approval. The rule/case-set approval committee is unchanged.
+
+For a completed, unreported curated run, **Recheck flagged answers with selected
+reviewers** obtains fresh independent assessments of existing answers, including
+failed calculations for diagnosis. It skips existing human reviews and answers
+already rechecked with the same panel and policy. Cost is two to three calls per
+eligible answer; the UI confirms that range before starting. Previous opinions
+remain in review history. Rechecked answers use the new committee policy.
+Legacy bulk
+approval remains available only for eligible legacy answers. AI agreement never
+writes a human approval or overrides a failed calculation.
+Completed reassessments are saved individually, including if a later call fails
+or the job is stopped. A recheck does not rerun the target or submit a report.
+
+Complete mandatory human-factor reviews before explicitly sending a completed
+report to Cliosight. Legacy answers retain their original review requirements;
+they are not silently migrated. Incomplete runs cannot be reported.
 
 The baseline page highlights completed runs with outstanding reviews and
 links to their results. Each answer report records human review separately from
@@ -309,6 +380,14 @@ Existing rules retain unrestricted Ollama, Copilot and mock choices. These
 level restrictions apply to the UI; the CLI and SDK remain separately
 configured. The saved difficulty is in `runs/ui_rule_config.json`; difficulty
 is a preset label, not a measured score or a change to the test-generation prompt.
+
+Select **Existing rules — unrestricted choices** to use the fictional banking
+and retail rule files, including minimum-balance and transfer fees, deposit
+bonus and payout, loyalty points, shipping, returns and coupons. These are
+not bank or retailer policies. They do not have matching deterministic
+reference bundles: review the generated facts, examples, tests and translations
+before approving them. The mock drafter supports only the unchanged late-fee
+rule. The separate baseline page does not load these files.
 
 The UI recommends these models for each level. Medium and Hard let every role
 use any listed Copilot model, except that GPT-6.3 Astra is not offered as a

@@ -282,11 +282,11 @@ flowchart LR
 
 ## Data sources and processing approach
 
-Inputs are source rules and fictional banking product requirements included
+Inputs are source rules and fictional banking and retail examples included
 with the tool, plus test cases generated from those rules and reviewed before
-execution. Current examples cover late fees, home-loan eligibility, and
-deposit calculations. The English/Hindi cases are a focus, not a claim that
-every possible translation or policy interpretation is covered.
+execution. Examples cover fees, deposits, loyalty points, shipping, returns
+and coupons. The English/Hindi cases are a focus, not a claim that every
+possible translation or policy interpretation is covered.
 
 For each run, the harness records case details, prompts, target responses,
 verification results, and available model/run settings. Code outputs are

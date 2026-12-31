@@ -9,7 +9,35 @@ from unittest.mock import patch
 from cliosight import baseline, human_baseline, llm, metrics, pmjay_baseline
 
 
+def assessment_json(approved=True, issues=None, *, result=True):
+    return json.dumps({
+        "result": {"approved": result, "issues": [] if result is True else ["Result concern"]},
+        "human_factors": {"approved": approved, "issues": issues if issues is not None else
+                         ([] if approved is True else ["Human-factor concern"])},
+    })
+
+
+def save_as_legacy(directory, state):
+    state.pop("answer_evaluation_policy", None)
+    for record in state["records"]:
+        if record["kind"] != "answer":
+            continue
+        for key in ("answer_evaluation_policy", "result_advisories", "result_verdict", "human_review_required",
+                    "overall_advisory", "reviewer_committee"):
+            record.pop(key, None)
+        record["language_review_policy"] = baseline.REVIEW_POLICY
+        record["language_advisory"] = baseline.majority_advisory(record["language_advisories"])
+        record["reviewer_flagged_for_human_review"] = not baseline.clean_advisory(record["language_advisory"])
+        record["verdict"] = {"pass": False, "detail": "Pending legacy human review."}
+        if record["reviewer_flagged_for_human_review"]:
+            record["verdict"]["disputed"] = True
+    baseline._write(Path(directory) / "runs" / (state["id"] + ".json"), state)
+    return state
+
+
 def generated_prompts(model, system, prompt, temperature, seed, json_mode):
+    if prompt.startswith("Assess result correctness and human-factor quality SEPARATELY."):
+        return assessment_json()
     if "IDS AND COUNTS: " in prompt:
         counts = json.loads(prompt.split("IDS AND COUNTS: ", 1)[1])
         return json.dumps({
@@ -29,6 +57,170 @@ def approve_all(directory, suite):
 
 
 class BaselineTests(unittest.TestCase):
+    def test_committee_agreement_then_adjudication_and_deterministic_gate(self):
+        for result_votes, human_votes, check, expected, required, calls in (
+            ([True, True, None], [True, True, None], True, True, False, 2),
+            ([True, True, True], [False, False, True], True, False, False, 2),
+            ([True, True, True], [True, False, True], True, True, False, 3),
+            ([True, True, True], [True, False, False], True, False, False, 3),
+            ([True, True, True], [True, False, None], True, None, True, 3),
+            ([True, None, True], [True, None, True], True, True, False, 3),
+            ([None, None, True], [None, None, True], True, True, False, 3),
+            ([True, True, True], [True, False, None], False, None, False, 3),
+            ([False, False, True], [True, True, True], True, False, False, 2),
+            ([True, False, True], [False, True, True], True, False, False, 2),
+            ([True, True, None], [True, True, None], None, True, False, 2),
+        ):
+            with self.subTest(results=result_votes, factors=human_votes, check=check):
+                provider = unittest.mock.Mock(side_effect=[
+                    assessment_json(human, result=result) for result, human in zip(result_votes, human_votes)
+                ])
+                deterministic = None if check is None else {"pass": check, "detail": "Synthetic assertion"}
+                with patch.dict(llm.PROVIDERS, {"copilot": provider}):
+                    evaluation = baseline.evaluate_answer(
+                        "Synthetic answer", "en", "Question", "Rule", baseline.REVIEW_DEFAULTS["easy"],
+                        dimensions=human_baseline.DIMENSIONS, expected="Expected",
+                        deterministic=deterministic)
+                self.assertEqual(provider.call_count, calls)
+                self.assertEqual(len({call.args[2] for call in provider.call_args_list}), 1)
+                self.assertEqual(json.loads(provider.call_args.args[2].split("\n", 1)[1])[
+                    "deterministic_check"], deterministic)
+                self.assertIs(evaluation["overall_advisory"]["approved"], expected)
+                self.assertIs(evaluation["human_review_required"], required)
+                self.assertIs(evaluation["reviewer_flagged_for_human_review"], required)
+                record = {"response": "Synthetic answer", "calculation_verdict": deterministic, **evaluation}
+                record["verdict"] = baseline.evaluated_verdict(record)
+                self.assertIs(record["verdict"]["pass"], check is not False and expected is True)
+                baseline.validate_answer_reviews(record)
+                record["overall_advisory"]["approved"] = not expected
+                with self.assertRaisesRegex(ValueError, "Committee decision"):
+                    baseline.validate_answer_reviews(record)
+
+    def test_adjudicator_stop_and_errors_do_not_become_human_flags(self):
+        for interrupted, final_response, error in (
+            ("stop", assessment_json(True), baseline.BaselineStopped),
+            ("failure", RuntimeError("Adjudicator unavailable"), RuntimeError),
+            ("malformed", '{"approved": true}', ValueError),
+        ):
+            with self.subTest(interrupted=interrupted):
+                provider = unittest.mock.Mock(side_effect=[
+                    assessment_json(False), assessment_json(True), final_response,
+                ])
+                with patch.dict(llm.PROVIDERS, {"copilot": provider}), self.assertRaises(error):
+                    baseline.evaluate_answer(
+                        "answer", "en", "question", "rule", baseline.REVIEW_DEFAULTS["easy"],
+                        dimensions={}, expected=None,
+                        stop_requested=lambda: interrupted == "stop" and provider.call_count == 3,
+                    )
+                self.assertEqual(provider.call_count, 3)
+
+    def test_result_votes_are_separate_and_only_uncertain_human_factors_require_review(self):
+        for result_votes, human_votes, deterministic, expected_result, expected_factors, required in (
+            ([True, False], [True, True], True, True, True, False),
+            ([True, False], [False, False], True, True, False, False),
+            ([True, True], [True, True], False, False, True, False),
+            ([True, None], [True, True], True, True, True, False),
+            ([True, True], [True, False], True, True, None, True),
+            ([True, True, True], [True, True, None], True, True, None, True),
+            ([True, False], [True, True], None, None, True, False),
+            ([False, False], [True, True], True, False, True, False),
+        ):
+            with self.subTest(result_votes=result_votes, human_votes=human_votes, deterministic=deterministic):
+                responses = [assessment_json(human, result=result)
+                             for result, human in zip(result_votes, human_votes)]
+                check = None if deterministic is None else {"pass": deterministic, "detail": "Synthetic check"}
+                provider = unittest.mock.Mock(side_effect=responses)
+                with patch.dict(llm.PROVIDERS, {"copilot": provider}):
+                    result_reviews, factor_reviews = [], []
+                    for index in range(len(responses)):
+                        assessment = baseline._answer_assessment(
+                            "Synthetic answer", "en", "model-%s" % index, "Synthetic question",
+                            rule="Synthetic rule", dimensions=human_baseline.DIMENSIONS, expected="Expected")
+                        result_reviews.append(assessment["result"])
+                        factor_reviews.append(assessment["human_factors"])
+                    factors = baseline.majority_advisory(factor_reviews)
+                    evaluation = {
+                        "answer_evaluation_policy": baseline.SEPARATE_EVALUATION_POLICY,
+                        "language_review_policy": baseline.REVIEW_POLICY,
+                        "language_review_response_fingerprint": baseline.fingerprint("Synthetic answer"),
+                        "language_advisory": factors, "language_advisories": factor_reviews,
+                        "result_advisories": result_reviews,
+                        "result_verdict": baseline.result_verdict(result_reviews, check),
+                        "human_review_required": required, "reviewer_flagged_for_human_review": required,
+                    }
+                self.assertIs(evaluation["result_verdict"]["pass"], expected_result)
+                self.assertIs(evaluation["language_advisory"]["approved"], expected_factors)
+                self.assertIs(evaluation["human_review_required"], required)
+                self.assertIs(evaluation["reviewer_flagged_for_human_review"], required)
+                self.assertNotIn("human_language_review", evaluation)
+                self.assertEqual(len({call.args[2] for call in provider.call_args_list}), 1)
+                record = {"response": "Synthetic answer", "calculation_verdict": check, **evaluation}
+                record["verdict"] = baseline.evaluated_verdict(record)
+                self.assertIs(record["verdict"]["pass"], expected_result is True and expected_factors is True)
+                baseline.validate_answer_reviews(record)
+                record["result_verdict"]["pass"] = not expected_result
+                with self.assertRaisesRegex(ValueError, "Separate result"):
+                    baseline.validate_answer_reviews(record)
+
+    def test_separate_assessments_reject_missing_or_invalid_sections(self):
+        for output in ({"approved": True, "issues": []},
+                       {"result": {"approved": "yes", "issues": []},
+                        "human_factors": {"approved": True, "issues": []}}):
+            with self.subTest(output=output), patch.dict(llm.PROVIDERS, {
+                "copilot": lambda *args: json.dumps(output)
+            }), self.assertRaises(ValueError):
+                baseline._answer_assessment("answer", "en", baseline.VERIFIER, "question",
+                                            rule="rule", dimensions={}, expected="expected")
+
+    def test_majority_votes_keep_ties_and_any_uncertainty_for_humans(self):
+        for votes, expected in (
+            ([True], True), ([False], False), ([None], None),
+            ([True, True], True), ([True, False], None), ([False, False], False),
+            ([True, True, False], True), ([False, False, True], False),
+            ([True, True, None], None),
+        ):
+            with self.subTest(votes=votes):
+                assessments = [
+                    {"reviewer": "copilot:model-%s" % index, "approved": vote,
+                     "issues": [] if vote is True else ["Concern or uncertainty"]}
+                    for index, vote in enumerate(votes)
+                ]
+                decision = baseline.majority_advisory(assessments)
+                self.assertIs(decision["approved"], expected)
+                self.assertEqual(decision["passes"], votes.count(True))
+        inconsistent = {"reviewer": "copilot:a", "approved": True, "issues": ["Contradiction"]}
+        self.assertIsNone(baseline.majority_advisory([inconsistent])["approved"])
+        with self.assertRaisesRegex(ValueError, "distinct"):
+            baseline.majority_advisory([inconsistent, inconsistent])
+
+    def test_reviewer_defaults_and_settings_are_validated_and_persisted(self):
+        profiles = baseline.reviewer_profiles(self.directory)
+        self.assertEqual([len(profiles[tier]) for tier in ("easy", "medium", "hard")], [3, 3, 3])
+        expected = baseline.fingerprint(profiles)
+        saved = baseline.save_reviewers(
+            self.directory, "easy", ["grok-4.7", baseline.VERIFIER, "claude-sonnet-5.5"], expected)
+        self.assertEqual(saved, baseline.reviewer_profiles(self.directory))
+        with self.assertRaisesRegex(ValueError, "changed"):
+            baseline.save_reviewers(self.directory, "easy", ["grok-4.7"], expected)
+        for reviewers in ([], ["a"] * 2, ["a", "b", "c", "d"], ["auto"], [None]):
+            with self.subTest(reviewers=reviewers), self.assertRaises(ValueError):
+                baseline.validate_reviewers(reviewers)
+        self.assertEqual(len(baseline.list_suites(self.directory)), 1)
+
+    def test_reviewers_are_independent_and_stop_before_next_call(self):
+        models = baseline.REVIEW_DEFAULTS["hard"]
+        output = json.dumps({"approved": True, "issues": []})
+        with patch.dict(llm.PROVIDERS, {"copilot": unittest.mock.Mock(return_value=output)}):
+            decision, history = baseline.review_answer("answer", "en", "question", "rule", models)
+            calls = llm.PROVIDERS["copilot"].call_args_list
+        self.assertEqual([call.args[0] for call in calls], models)
+        self.assertEqual(len({call.args[2] for call in calls}), 1)
+        self.assertTrue(decision["approved"])
+        self.assertEqual(len(history), 3)
+        with patch.object(baseline, "_advisory") as review, self.assertRaises(baseline.BaselineStopped):
+            baseline.review_answer("answer", "en", "question", "rule", models, stop_requested=lambda: True)
+        review.assert_not_called()
+
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
@@ -179,7 +371,7 @@ class BaselineTests(unittest.TestCase):
 
         def language_review(model, *args):
             reviewers.append(model)
-            return json.dumps({"approved": True, "issues": []})
+            return assessment_json()
 
         with patch.object(baseline, "_local_digest", return_value="sha256:test"), \
                 patch.dict(llm.PROVIDERS, {"ollama": target, "copilot": language_review}), \
@@ -189,7 +381,7 @@ class BaselineTests(unittest.TestCase):
         self.assertEqual(len(state["records"]), 60)
         self.assertEqual(progress, [(completed, 60) for completed in range(61)])
         self.assertEqual(reviewers.count("gemini-4-hydrogen"), 30)
-        self.assertEqual(len(reviewers), 30)
+        self.assertEqual(len(reviewers), 60)
         self.assertTrue(all(not record["reviewer_flagged_for_human_review"]
                             for record in state["records"] if record["kind"] == "answer"))
         self.assertTrue(all(record["case_spec"]["baseline_case_approval"] == suite["case_approval"]
@@ -206,30 +398,30 @@ class BaselineTests(unittest.TestCase):
             count = int(re.search(r"\d+", prompt).group())
             return json.dumps({"points": baseline.points(count), "explanation": "test"})
         def advice(model, *args):
-            return json.dumps({"approved": None, "issues": ["Unsure about the explanation"]})
+            return assessment_json(None, ["Unsure about the explanation"])
         with patch.object(baseline, "_local_digest", return_value="sha256:test"), \
                 patch.dict(llm.PROVIDERS, {"ollama": target, "copilot": advice}), \
                 patch.object(baseline.verify_code, "verify", return_value={"pass": True, "detail": "mock"}):
             state = baseline.run(self.directory, self.suite["id"], "development", "qwen3:8b")
-        record = state["records"][0]
-        self.assertEqual(len(record["language_advisories"]), 1)
+        record = state["records"][1]
+        self.assertEqual(len(record["language_advisories"]), 3)
         self.assertEqual(record["language_advisory"]["status"], "uncertain")
         self.assertTrue(record["verdict"]["disputed"])
         self.assertFalse(record["verdict"]["pass"])
         self.assertTrue(record["reviewer_flagged_for_human_review"])
         self.assertFalse(record["human_reviewed"])
-        with self.assertRaisesRegex(ValueError, "Review every answer"):
+        with self.assertRaisesRegex(ValueError, "required human-factor reviews"):
             baseline.send_report(self.directory, state["id"])
         baseline.review_output(self.directory, state["id"], record["rule_id"], record["lang"],
                                True, baseline.fingerprint(record["response"]))
-        reviewed = baseline.load_run(self.directory, state["id"])["records"][0]
+        reviewed = baseline.load_run(self.directory, state["id"])["records"][1]
         self.assertTrue(reviewed["verdict"]["pass"])
         self.assertTrue(reviewed["human_language_review"]["approved"])
         self.assertTrue(reviewed["human_reviewed"])
         self.assertTrue(reviewed["reviewer_flagged_for_human_review"])
         reported = metrics.build_run_document(baseline.load_run(self.directory, state["id"])["records"])
-        self.assertTrue(reported["records"][0]["reviewer_flagged_for_human_review"])
-        self.assertTrue(reported["records"][0]["human_reviewed"])
+        self.assertTrue(reported["records"][1]["reviewer_flagged_for_human_review"])
+        self.assertTrue(reported["records"][1]["human_reviewed"])
 
     def test_numeric_answer_requires_an_integer_and_nonempty_explanation(self):
         self.assertTrue(baseline._answer_verdict('{"points": 2, "explanation": "ok"}', 2)["pass"])
@@ -275,21 +467,21 @@ class BaselineTests(unittest.TestCase):
             return json.dumps({"points": baseline.points(count), "explanation": "test"})
 
         def advice(model, *args):
-            return json.dumps({"approved": True, "issues": ["Contradictory review"]})
+            return assessment_json(True, ["Contradictory review"])
 
         with patch.object(baseline, "_local_digest", return_value="sha256:test"), \
                 patch.dict(llm.PROVIDERS, {"ollama": target, "copilot": advice}), \
                 patch.object(baseline.verify_code, "verify", return_value={"pass": True, "detail": "mock"}):
             state = baseline.run(self.directory, self.suite["id"], "development", "qwen3:8b")
-        record = state["records"][0]
+        record = state["records"][1]
         self.assertFalse(record["verdict"]["pass"])
         self.assertTrue(record["verdict"]["disputed"])
         self.assertIsNone(record["language_advisories"][0]["approved"])
-        with self.assertRaisesRegex(ValueError, "Review every answer"):
+        with self.assertRaisesRegex(ValueError, "required human-factor reviews"):
             baseline.send_report(self.directory, state["id"])
         baseline.review_output(self.directory, state["id"], record["rule_id"], record["lang"],
                                True, baseline.fingerprint(record["response"]))
-        self.assertTrue(baseline.load_run(self.directory, state["id"])["records"][0]["verdict"]["pass"])
+        self.assertTrue(baseline.load_run(self.directory, state["id"])["records"][1]["verdict"]["pass"])
 
     def test_generation_stop_discards_partial_draft(self):
         stopped = False
@@ -341,12 +533,12 @@ class BaselineTests(unittest.TestCase):
             with self.assertRaises(baseline.BaselineStopped):
                 baseline.run(self.directory, self.suite["id"], "development", "qwen3:8b",
                              stop_requested=lambda: stopped)
-        self.assertEqual(calls, [True, False])
+        self.assertEqual(calls, [False])
         runs = baseline.runs(self.directory, self.suite["id"])
         self.assertEqual(len(runs), 1)
         state = baseline.load_run(self.directory, runs[0]["id"])
         self.assertEqual(state["status"], "stopped")
-        self.assertEqual(len(state["records"]), 2)
+        self.assertEqual(len(state["records"]), 1)
         with self.assertRaisesRegex(ValueError, "Only completed"):
             baseline.send_report(self.directory, state["id"])
 
@@ -360,18 +552,20 @@ class BaselineTests(unittest.TestCase):
             nonlocal stopped
             reviews.append(model)
             stopped = True
-            return json.dumps({"approved": True, "issues": []})
+            return assessment_json()
 
         with patch.object(baseline, "_local_digest", return_value="sha256:test"), \
                 patch.dict(llm.PROVIDERS, {"ollama": lambda *args: '{"points":1,"explanation":"ok"}',
-                                           "copilot": review}):
+                                           "copilot": review}), \
+                patch.object(baseline.verify_code, "verify", return_value={"pass": True, "detail": "mock"}):
             with self.assertRaises(baseline.BaselineStopped):
                 baseline.run(self.directory, self.suite["id"], "development", "qwen3:8b",
                              stop_requested=lambda: stopped)
         self.assertEqual(reviews, [baseline.VERIFIER])
         run = baseline.runs(self.directory, self.suite["id"])[0]
         self.assertEqual(run["status"], "stopped")
-        self.assertEqual(baseline.load_run(self.directory, run["id"])["records"], [])
+        self.assertEqual([record["kind"] for record in baseline.load_run(
+            self.directory, run["id"])["records"]], ["code"])
 
     def test_human_language_approval_cannot_override_wrong_points(self):
         approve_all(self.directory, self.suite)
@@ -380,19 +574,19 @@ class BaselineTests(unittest.TestCase):
         def target(model, system, prompt, temperature, seed, json_mode):
             return '{"points": 999, "explanation": "test"}' if json_mode else "code"
         def advice(model, *args):
-            return json.dumps({"approved": False, "issues": ["Language issue"]})
+            return assessment_json(False, ["Language issue"])
         with patch.object(baseline, "_local_digest", return_value="sha256:test"), \
                 patch.dict(llm.PROVIDERS, {"ollama": target, "copilot": advice}), \
                 patch.object(baseline.verify_code, "verify", return_value={"pass": True, "detail": "mock"}):
             state = baseline.run(self.directory, self.suite["id"], "development", "qwen3:8b")
-        record = state["records"][0]
-        self.assertTrue(record["reviewer_flagged_for_human_review"])
+        record = state["records"][1]
+        self.assertFalse(record["reviewer_flagged_for_human_review"])
         self.assertFalse(record["language_advisory"]["approved"])
         baseline.review_output(self.directory, state["id"], record["rule_id"], record["lang"],
                                True, baseline.fingerprint(record["response"]))
-        self.assertFalse(baseline.load_run(self.directory, state["id"])["records"][0]["verdict"]["pass"])
+        self.assertFalse(baseline.load_run(self.directory, state["id"])["records"][1]["verdict"]["pass"])
 
-    def test_mock_run_requires_human_review_before_reporting(self):
+    def test_decisive_run_can_report_without_human_approval_and_allows_optional_reviews(self):
         approve_all(self.directory, self.suite)
         baseline.critic_review(self.directory, self.suite["id"])
         baseline.freeze(self.directory, self.suite["id"])
@@ -410,13 +604,15 @@ class BaselineTests(unittest.TestCase):
         self.assertEqual(state["status"], "completed")
         self.assertEqual(len(state["records"]), 60)
         self.assertEqual(len({record["rule_id"] for record in state["records"]}), 10)
-        self.assertEqual(baseline.runs(self.directory, self.suite["id"])[0]["pending_reviews"], 30)
-        with self.assertRaisesRegex(ValueError, "Review every answer"):
-            baseline.send_report(self.directory, state["id"])
+        self.assertEqual(baseline.runs(self.directory, self.suite["id"])[0]["pending_reviews"], 0)
+        self.assertTrue(all(record["verdict"]["pass"] for record in state["records"]))
+        document = metrics.build_run_document(state["records"])
+        self.assertFalse(any(record.get("human_reviewed") for record in document["records"]))
         first_answer = next(record for record in state["records"] if record["kind"] == "answer")
         baseline.review_output(self.directory, state["id"], first_answer["rule_id"], first_answer["lang"],
                                False, baseline.fingerprint(first_answer["response"]))
-        self.assertEqual(baseline.runs(self.directory, self.suite["id"])[0]["pending_reviews"], 29)
+        self.assertEqual(baseline.runs(self.directory, self.suite["id"])[0]["pending_reviews"], 0)
+        self.assertFalse(baseline.load_run(self.directory, state["id"])["records"][1]["verdict"]["pass"])
         for record in state["records"]:
             if record["kind"] == "answer":
                 baseline.review_output(self.directory, state["id"], record["rule_id"], record["lang"],
@@ -553,7 +749,7 @@ class PmjayBaselineTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "approval|changed"):
             baseline.load(self.directory, frozen["id"])
 
-    def test_run_requires_complete_six_dimension_reviews_before_reporting(self):
+    def test_uncertain_run_requires_complete_six_dimension_reviews_before_reporting(self):
         suite = self.frozen()
         calls, checks = [], []
         def target(model, system, prompt, temperature, seed, json_mode):
@@ -563,7 +759,7 @@ class PmjayBaselineTests(unittest.TestCase):
             checks.append(tests)
             return {"pass": True, "detail": "mock"}
         with patch.object(baseline, "_local_digest", return_value="sha256:test"), \
-                patch.dict(llm.PROVIDERS, {"ollama": target}), \
+                patch.dict(llm.PROVIDERS, {"ollama": target, "copilot": lambda *args: assessment_json(None)}), \
                 patch.object(pmjay_baseline.verify_code, "verify", side_effect=verify):
             state = baseline.run(self.directory, suite["id"], "held-out", "qwen3:8b")
         self.assertEqual(state["status"], "completed")
@@ -574,7 +770,7 @@ class PmjayBaselineTests(unittest.TestCase):
                            for item in suite["code_task"]["tests"] if item["split"] == "held-out"]
         self.assertEqual(checks, [expected_checks] * 30)
         self.assertEqual(baseline.runs(self.directory, suite["id"])[0]["pending_reviews"], 30)
-        with self.assertRaisesRegex(ValueError, "Review every answer"):
+        with self.assertRaisesRegex(ValueError, "required human-factor reviews"):
             baseline.send_report(self.directory, state["id"])
         answers = [record for record in state["records"] if record["kind"] == "answer"]
         ratings = {key: {"rating": "pass", "reason": "Reviewed"} for key in pmjay_baseline.DIMENSIONS}
@@ -593,7 +789,7 @@ class PmjayBaselineTests(unittest.TestCase):
             baseline.review_output(self.directory, state["id"], record["rule_id"], record["lang"],
                                    None, baseline.fingerprint(record["response"]), ratings=current)
         reviewed = baseline.load_run(self.directory, state["id"])
-        self.assertFalse(reviewed["records"][0]["verdict"]["pass"])
+        self.assertFalse(reviewed["records"][1]["verdict"]["pass"])
         self.assertEqual(baseline.runs(self.directory, suite["id"])[0]["pending_reviews"], 0)
         with patch.object(baseline.reporting, "send_from_environment", return_value={
             "task": {"id": "test", "status": {"state": "TASK_STATE_COMPLETED"}}
@@ -619,6 +815,123 @@ class PmjayBaselineTests(unittest.TestCase):
 
 
 class HumanLoyaltyBaselineTests(unittest.TestCase):
+    def test_result_can_pass_while_human_factors_fail_and_decisive_answers_can_report(self):
+        suite = self.freeze(human_baseline.prepare(self.directory, "medium"))
+        questions = {case["prompts"][lang]["question"]: case["expected_points"]
+                     for case in suite["cases"] for lang in baseline.LANGUAGES}
+        first_question = suite["cases"][0]["prompts"]["en"]["question"]
+        events = []
+        def target(model, system, prompt, temperature, seed, json_mode):
+            events.append("answer" if json_mode else "code")
+            return (json.dumps({"points": questions[prompt], "explanation": "Synthetic answer"})
+                    if json_mode else "code")
+        def verify(*args, **kwargs):
+            events.append("sandbox")
+            return {"pass": True, "detail": "mock"}
+        def review(model, system, prompt, *args):
+            events.append("review:" + model)
+            question = json.loads(prompt.split("\n", 1)[1])["question"]
+            return assessment_json(question != first_question)
+        with patch.object(baseline, "_local_digest", return_value="sha256:test"), \
+                patch.dict(llm.PROVIDERS, {"ollama": target, "copilot": review}), \
+                patch.object(pmjay_baseline.verify_code, "verify", side_effect=verify):
+            state = baseline.run(self.directory, suite["id"], "development", human_baseline.TARGET)
+        self.assertEqual(events[:5], ["code", "sandbox", "answer",
+                                     "review:" + baseline.VERIFIER, "review:grok-4.7"])
+        first = state["records"][1]
+        self.assertTrue(first["result_verdict"]["pass"])
+        self.assertEqual(first["result_verdict"]["passes"], 2)
+        self.assertEqual(first["result_verdict"]["vote_count"], 2)
+        self.assertFalse(first["language_advisory"]["approved"])
+        self.assertFalse(first["verdict"]["pass"])
+        self.assertFalse(first["reviewer_flagged_for_human_review"])
+        self.assertEqual(baseline.runs(self.directory, suite["id"])[0]["pending_reviews"], 0)
+        self.assertEqual(pmjay_baseline.bulk_review_candidates(suite, state), [])
+        save_as_legacy(self.directory, json.loads(json.dumps(state)))
+        self.assertEqual(baseline.runs(self.directory, suite["id"])[0]["pending_reviews"], 30)
+        with self.assertRaisesRegex(ValueError, "legacy answers"):
+            baseline.send_report(self.directory, state["id"])
+        baseline._write(Path(self.directory) / "runs" / (state["id"] + ".json"), state)
+        with patch.object(baseline.reporting, "send_from_environment", return_value={
+            "task": {"id": "test", "status": {"state": "TASK_STATE_COMPLETED"}}
+        }) as sender:
+            baseline.send_report(self.directory, state["id"])
+        report = sender.call_args.args[0]
+        self.assertEqual(report["failure_count"], 1)
+        self.assertFalse(any(record.get("human_reviewed") for record in report["records"]))
+        self.assertFalse(any(record.get("human_language_review") for record in report["records"]))
+
+    def test_recheck_preserves_human_and_calculation_failures_and_enables_bulk_candidates(self):
+        suite = self.freeze(human_baseline.prepare(self.directory, "medium"))
+        cases = [case for case in suite["cases"] if case["split"] == "development"]
+        questions = {case["prompts"][lang]["question"]: case["expected_points"]
+                     for case in cases for lang in baseline.LANGUAGES}
+        wrong = cases[1]["prompts"]["en"]["question"]
+        def target(model, system, prompt, temperature, seed, json_mode):
+            return (json.dumps({"points": 999 if prompt == wrong else questions[prompt],
+                                "explanation": "Synthetic answer"}) if json_mode else "code")
+        def initial(response, language, model, question, **kwargs):
+            return {
+                "result": {"reviewer": "copilot:" + model, "approved": True, "issues": []},
+                "human_factors": {"reviewer": "copilot:" + model, "approved": False, "issues": ["Concern"]},
+            }
+        with patch.object(baseline, "_local_digest", return_value="sha256:test"), \
+                patch.dict(llm.PROVIDERS, {"ollama": target}), \
+                patch.object(baseline, "_answer_assessment", side_effect=initial), \
+                patch.object(pmjay_baseline.verify_code, "verify", return_value={"pass": True, "detail": "mock"}):
+            state = baseline.run(self.directory, suite["id"], "development", human_baseline.TARGET)
+        save_as_legacy(self.directory, state)
+        first = state["records"][1]
+        ratings = {key: {"rating": "pass"} for key in human_baseline.DIMENSIONS}
+        ratings["privacy"] = {"rating": "fail", "reason": "Human concern"}
+        baseline.review_output(self.directory, state["id"], first["rule_id"], first["lang"], None,
+                               baseline.fingerprint(first["response"]), ratings=ratings)
+        before = baseline.load_run(self.directory, state["id"])
+        def review(response, language, model, question, **kwargs):
+            return {"result": {"reviewer": "copilot:" + model, "approved": True, "issues": []},
+                    "human_factors": {"reviewer": "copilot:" + model, "approved": model != baseline.VERIFIER,
+                                     "issues": ["Concern"] if model == baseline.VERIFIER else []}}
+        reviewers = baseline.REVIEW_DEFAULTS["hard"]
+        with patch.object(baseline, "_answer_assessment", side_effect=review) as calls:
+            result = pmjay_baseline.recheck_flagged(self.directory, state["id"], reviewers)
+        self.assertEqual(calls.call_count, 87)
+        self.assertEqual(result["records"][1], before["records"][1])
+        failed = next(record for record in result["records"] if record["prompt"] == wrong)
+        self.assertFalse(failed["reviewer_flagged_for_human_review"])
+        self.assertFalse(failed["calculation_verdict"]["pass"])
+        self.assertFalse(failed["verdict"]["pass"])
+        self.assertEqual(len(pmjay_baseline.bulk_review_candidates(suite, result)), 0)
+        resolved = next(record for record in result["records"]
+                        if record.get("reviewer_recheck_config"))
+        self.assertEqual(len(resolved["language_review_history"]), 1)
+        self.assertFalse(resolved["language_advisories"][0]["approved"])
+        self.assertEqual(sum(record["verdict"]["pass"] for record in result["records"]
+                             if record["kind"] == "answer"), 28)
+        self.assertEqual(metrics.build_run_document(result["records"])["test_count"], 60)
+        with patch.object(baseline, "_answer_assessment") as calls, \
+                self.assertRaisesRegex(ValueError, "No unreviewed"):
+            pmjay_baseline.recheck_flagged(self.directory, state["id"], reviewers)
+        calls.assert_not_called()
+        for interrupted in ("failure", "stop"):
+            with self.subTest(interrupted=interrupted):
+                baseline._write(Path(self.directory) / "runs" / (state["id"] + ".json"), before)
+                def interrupted_review(*args, **kwargs):
+                    if interrupted == "failure" and calls.call_count == 4:
+                        raise RuntimeError("Reviewer unavailable")
+                    return review(*args, **kwargs)
+                with patch.object(baseline, "_answer_assessment", side_effect=interrupted_review) as calls, \
+                        self.assertRaises(RuntimeError if interrupted == "failure" else baseline.BaselineStopped):
+                    pmjay_baseline.recheck_flagged(
+                        self.directory, state["id"], reviewers,
+                        stop_requested=lambda: interrupted == "stop" and calls.call_count >= 4)
+                partial = baseline.load_run(self.directory, state["id"])
+                self.assertEqual(sum("reviewer_recheck_config" in item for item in partial["records"]), 1)
+                self.assertEqual(partial["records"][1], before["records"][1])
+                self.assertEqual(len(pmjay_baseline.recheck_candidates(suite, partial, reviewers)), 28)
+        resolved["response"] = resolved["response"].replace("Synthetic answer", "Changed answer")
+        with self.assertRaisesRegex(ValueError, "decision"):
+            pmjay_baseline.validate_records(suite, result)
+
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
@@ -713,22 +1026,22 @@ class HumanLoyaltyBaselineTests(unittest.TestCase):
                 return json.dumps({"points": value, "explanation": "Synthetic answer"})
             return "code"
         with patch.object(baseline, "_local_digest", return_value="sha256:test"), \
-                patch.dict(llm.PROVIDERS, {"ollama": target}), \
+                patch.dict(llm.PROVIDERS, {"ollama": target, "copilot": lambda *args: assessment_json(None)}), \
                 patch.object(pmjay_baseline.verify_code, "verify", return_value={"pass": True, "detail": "mock"}):
             run = baseline.run(self.directory, suite["id"], "development", human_baseline.TARGET,
                                progress_callback=lambda done, total: progress.append((done, total)))
         self.assertEqual(run["status"], "completed")
         self.assertEqual(progress, [(index, 60) for index in range(61)])
         self.assertEqual(len(run["records"]), 60)
-        self.assertEqual(baseline.runs(self.directory, suite["id"])[0]["pending_reviews"], 30)
-        first = run["records"][0]
+        self.assertEqual(baseline.runs(self.directory, suite["id"])[0]["pending_reviews"], 29)
+        first = run["records"][1]
         ratings = {key: {"rating": "pass"} for key in human_baseline.DIMENSIONS}
         skipped = {key: dict(value) for key, value in ratings.items()}
         skipped["fairness"]["rating"] = "not-applicable"
         with self.assertRaisesRegex(ValueError, "pass or fail"):
             baseline.review_output(self.directory, run["id"], first["rule_id"], first["lang"], None,
                                    baseline.fingerprint(first["response"]), ratings=skipped)
-        with self.assertRaisesRegex(ValueError, "Review every answer"):
+        with self.assertRaisesRegex(ValueError, "required human-factor reviews"):
             baseline.send_report(self.directory, run["id"])
         failed = {key: dict(value) for key, value in ratings.items()}
         failed["fairness"] = {"rating": "fail"}
@@ -740,10 +1053,10 @@ class HumanLoyaltyBaselineTests(unittest.TestCase):
         baseline.review_output(self.directory, run["id"], first["rule_id"], first["lang"], None,
                                baseline.fingerprint(first["response"]), ratings=failed)
         failed_run = baseline.load_run(self.directory, run["id"])
-        self.assertEqual(failed_run["records"][0]["human_centric_review"]["ratings"], failed)
-        self.assertFalse(failed_run["records"][0]["human_language_review"]["approved"])
-        self.assertFalse(failed_run["records"][0]["verdict"]["pass"])
-        del failed_run["records"][0]["human_centric_review"]["ratings"]["fairness"]["reason"]
+        self.assertEqual(failed_run["records"][1]["human_centric_review"]["ratings"], failed)
+        self.assertFalse(failed_run["records"][1]["human_language_review"]["approved"])
+        self.assertFalse(failed_run["records"][1]["verdict"]["pass"])
+        del failed_run["records"][1]["human_centric_review"]["ratings"]["fairness"]["reason"]
         baseline._validate_records(suite, failed_run)
         legacy_ratings = {key: {"rating": "pass", "reason": "Previously reviewed"}
                           for key in human_baseline.DIMENSIONS}
@@ -754,19 +1067,19 @@ class HumanLoyaltyBaselineTests(unittest.TestCase):
                 baseline.review_output(self.directory, run["id"], record["rule_id"], record["lang"], None,
                                        baseline.fingerprint(record["response"]), ratings=ratings)
         reviewed = baseline.load_run(self.directory, run["id"])
-        self.assertEqual(reviewed["records"][0]["human_centric_review"]["ratings"], legacy_ratings)
+        self.assertEqual(reviewed["records"][1]["human_centric_review"]["ratings"], legacy_ratings)
         next_answer = next(record for record in reviewed["records"]
                            if record["kind"] == "answer" and record["rule_id"] != first["rule_id"])
         self.assertEqual(next_answer["human_centric_review"]["ratings"], ratings)
-        self.assertTrue(reviewed["records"][0]["human_language_review"]["approved"])
-        self.assertFalse(reviewed["records"][0]["verdict"]["pass"])
+        self.assertTrue(reviewed["records"][1]["human_language_review"]["approved"])
+        self.assertFalse(reviewed["records"][1]["verdict"]["pass"])
         self.assertEqual(metrics.build_run_document(reviewed["records"])["failure_count"], 1)
         with patch.object(baseline.reporting, "send_from_environment", return_value={
             "task": {"id": "mock", "status": {"state": "TASK_STATE_COMPLETED"}}
         }) as sender:
             baseline.send_report(self.directory, run["id"])
         self.assertEqual(sender.call_count, 1)
-        reviewed["records"][0]["response"] = json.dumps({"points": 20, "explanation": "Edited"})
+        reviewed["records"][1]["response"] = json.dumps({"points": 20, "explanation": "Edited"})
         with self.assertRaisesRegex(ValueError, "verdict"):
             baseline._validate_records(suite, reviewed)
 
@@ -781,19 +1094,23 @@ class HumanLoyaltyBaselineTests(unittest.TestCase):
                 return "code"
             points = 999 if prompt == selected[3] else questions[prompt]
             return json.dumps({"points": points, "explanation": "Synthetic answer"})
-        def advisory(response, language, model, question, *, rule):
+        def advisory(response, language, model, question, **kwargs):
             if question == selected[0]:
-                return {"reviewer": "test", "approved": False, "issues": ["Concern"]}
+                return {"reviewer": "copilot:" + model, "approved": False, "issues": ["Concern"]}
             if question == selected[1]:
-                return {"reviewer": "test", "approved": None, "issues": ["Uncertain"], "status": "uncertain"}
+                return {"reviewer": "copilot:" + model, "approved": None, "issues": ["Uncertain"], "status": "uncertain"}
             if question == selected[2]:
-                return {"reviewer": "test", "approved": True, "issues": [], "status": "inconsistent"}
-            return {"reviewer": "test", "approved": True, "issues": []}
+                return {"reviewer": "copilot:" + model, "approved": True, "issues": [], "status": "inconsistent"}
+            return {"reviewer": "copilot:" + model, "approved": True, "issues": []}
+        def assessment(response, language, model, question, **kwargs):
+            return {"result": {"reviewer": "copilot:" + model, "approved": True, "issues": []},
+                    "human_factors": advisory(response, language, model, question, **kwargs)}
         with patch.object(baseline, "_local_digest", return_value="sha256:test"), \
                 patch.dict(llm.PROVIDERS, {"ollama": target}), \
-                patch.object(baseline, "_advisory", side_effect=advisory), \
+                patch.object(baseline, "_answer_assessment", side_effect=assessment), \
                 patch.object(pmjay_baseline.verify_code, "verify", return_value={"pass": True, "detail": "mock"}):
             run = baseline.run(self.directory, suite["id"], "development", human_baseline.TARGET)
+        save_as_legacy(self.directory, run)
         ratings = {key: {"rating": "pass"} for key in human_baseline.DIMENSIONS}
         rejected = {key: dict(item) for key, item in ratings.items()}
         rejected["privacy"] = {"rating": "fail", "reason": "Privacy issue"}
