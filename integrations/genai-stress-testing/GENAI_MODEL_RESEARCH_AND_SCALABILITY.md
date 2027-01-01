@@ -138,9 +138,7 @@ Keep research separate from paid inference: downloads, hosted deployments,
 evaluation calls and adoption require explicit authorization. New integrations
 must not silently change Easy from local-only execution, or Medium/Hard from
 Copilot access. Tier expansion, automatic retirement/replacement and a broader
-continuous improvement loop are future, deliberate behavior changes.
-
-Reference : [The Algorithm Selection Problem](https://docs.lib.purdue.edu/cgi/viewcontent.cgi?article=1098&context=cstech) by John Rice (Purdue University 1975-1976)    
+continuous improvement loop are future, deliberate behavior changes.   
 
 
 Return to the [GenAI overview](GENAI_OVERVIEW.md) or [main project README](../../README.md).
