@@ -9,6 +9,28 @@ from automation_worker import GENAI_DIR, Worker
 
 
 class ModelDiscoveryWorkerTests(unittest.TestCase):
+    def test_retirement_check_runs_in_genai_environment(self):
+        with tempfile.TemporaryDirectory() as directory:
+            worker = Worker(":memory:", Path(directory) / "automation", "http://localhost")
+            with patch.dict("os.environ", {"CLIOSIGHT_GENAI_PYTHON": "/example/python"}), \
+                    patch("automation_worker.subprocess.run") as run:
+                worker._run_retirement_check()
+            self.assertEqual(run.call_args.args[0], [
+                "/example/python", "-m", "cliosight.retirement_watch", "--state",
+                str(Path(directory) / "model-retirements.json"),
+            ])
+            self.assertEqual(run.call_args.kwargs["cwd"], GENAI_DIR)
+
+    def test_retirement_worker_starts_at_most_once_per_poll_interval(self):
+        with tempfile.TemporaryDirectory() as directory:
+            worker = Worker(":memory:", Path(directory) / "automation", "http://localhost")
+            with patch("automation_worker.time.monotonic", side_effect=[1000, 1001]), \
+                    patch("automation_worker.threading.Thread") as thread:
+                thread.return_value.is_alive.return_value = False
+                worker.start_retirement_check()
+                worker.start_retirement_check()
+        thread.assert_called_once()
+
     def test_discovery_runs_in_genai_environment_without_a_model_call(self):
         with tempfile.TemporaryDirectory() as directory:
             worker = Worker(":memory:", Path(directory) / "automation", "http://localhost")

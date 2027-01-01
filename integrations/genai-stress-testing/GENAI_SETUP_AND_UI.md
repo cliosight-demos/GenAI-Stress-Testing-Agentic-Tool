@@ -44,7 +44,9 @@ export OLLAMA_BASE_URL=http://127.0.0.1:11434
 ## Local UI
 
 The local page lets you choose each model role, including the single target, and generate from one rule or all rules.
-Easy offers every downloaded Ollama model for every role, including the target.
+Easy offers every downloaded Ollama model for every role and Copilot models
+for the adversary, critic, verifier and optional dispute auditor. Its target
+remains local.
 At every difficulty, each dropdown excludes real model selections used by
 other roles and updates immediately when a selection changes. Custom IDs are
 checked for duplicates before saving; an untagged Ollama ID matches its
@@ -59,6 +61,9 @@ current selections. Missing, stale or failed discovery is shown explicitly.
 The last successful snapshot remains usable after a refresh failure.
 Catalog discovery does not run target models, download models, or approve new
 models for adaptive routing; routing still requires reviewed evaluation evidence.
+The separate weekly retirement watch reports GitHub's published retirement
+table on the GenAI page. With the current zero-call limit, it does not evaluate
+candidates or change any models.
 
 ```bash
 python3 -m cliosight.cli ui
@@ -373,8 +378,12 @@ still uses Copilot.
 At the top of the UI, **Rule difficulty** selects an editable example: easy (a
 single fee threshold), medium (two fee thresholds), or hard (quarterly deposit
 interest). Changing levels loads and saves recommended models; alternatives
-remain selectable. Easy uses the downloaded local Ollama catalog for all model
-roles, while medium and hard use Copilot. The dispute audit can also be off.
+remain selectable. Easy defaults to Copilot supporting models and a local
+target, while medium and
+hard use Copilot supporting models and allow either a
+downloaded Ollama model or Copilot as the target. For example, local
+`qwen3.6:27b`, `gemma3:4b` and `phi4` targets can be selected at either level
+once downloaded. The dispute audit can also be off.
 
 Existing rules retain unrestricted Ollama, Copilot and mock choices. These
 level restrictions apply to the UI; the CLI and SDK remain separately
@@ -391,11 +400,15 @@ rule. The separate baseline page does not load these files.
 
 The UI recommends these models for each level. Medium and Hard let every role
 use any listed Copilot model, except that GPT-6.3 Astra is not offered as a
-target.
+target; the target can alternatively use a downloaded local Ollama model.
+This does not change the separate multi-target pipeline's provider rules.
+The Easy supporting-model recommendations use Copilot and may consume credits;
+the target remains local and dispute auditing is off. Copilot model availability
+depends on the account.
 
 | Level | Adversary | Critic | Verifier | Target |
 |---|---|---|---|---|
-| Easy | `qwen3.5:9b` | `qwen3:8b` | `phi4:latest` | `aya-expanse:8b` |
+| Easy | `mai-code-2-flash` | `gpt-6-luna` | `claude-haiku-5.5` | `aya-expanse:8b` |
 | Medium | `gemini-4-neon` | `gpt-6.3-astra` | `gemini-4-hydrogen` | `claude-sonnet-5.5` |
 | Hard | `claude-sonnet-5.5` | `gpt-6.3-astra` | `gemini-4-hydrogen` | `gemini-4-carbon` |
 

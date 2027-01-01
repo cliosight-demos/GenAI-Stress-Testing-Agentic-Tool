@@ -21,7 +21,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
-from . import LANGS, adversary, baseline, cli, harness, human_baseline, metrics, model_discovery, models, pmjay_baseline, reporting, role_routing
+from . import LANGS, adversary, baseline, cli, harness, human_baseline, metrics, model_discovery, models, pmjay_baseline, reporting, retirement_watch, role_routing
 
 STATIC = os.path.join(os.path.dirname(__file__), "static")
 CONFIG_PATH = "runs/ui_config.json"
@@ -651,7 +651,7 @@ def start_job(action, payload, route_verifier=None):
             raise ValueError("Rule difficulty changed; reload before starting")
         if action in ("generate", "run", "run-reference", "fix", "agent-run",
                       "agent-loop", "agent-loop-resume"):
-            models.validate_difficulty(APP.rule_difficulty, {})
+            models.validate_difficulty(APP.rule_difficulty, {}, allow_easy_copilot_support=True)
         routing = None
         if action in ("run", "fix"):
             provider, model = models.role_config("verifier")
@@ -820,6 +820,8 @@ class Handler(BaseHTTPRequestHandler):
         routes = {
             "/api/meta": meta,
             "/api/local-models": lambda: {"models": models.local_models()},
+            "/api/model-retirements": lambda: retirement_watch.status(
+                Path(APP.model_discovery_path).with_name("model-retirements.json")),
             "/api/items": lambda: items_view(APP.items),
             "/api/results": lambda: results_view(APP.results),
             "/api/runs": archived_runs_view,
@@ -942,7 +944,8 @@ class Handler(BaseHTTPRequestHandler):
                         raise RuntimeError("Cannot change models while a job is running")
                     if "difficulty" in payload and payload["difficulty"] != APP.rule_difficulty:
                         raise models.ConfigError("Rule difficulty changed; reload before saving")
-                    models.validate_difficulty(APP.rule_difficulty, models.validate_config(payload))
+                    models.validate_difficulty(APP.rule_difficulty, models.validate_config(payload),
+                                               allow_easy_copilot_support=True)
                     applied = models.save_config(payload, APP.config_path)
                     APP.job.revision += 1
                     state = {"instance": APP.job.instance, "revision": APP.job.revision}

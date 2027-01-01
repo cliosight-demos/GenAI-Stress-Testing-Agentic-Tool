@@ -236,13 +236,14 @@
     <label for="rule-difficulty">Rule difficulty</label>
     <select id="rule-difficulty">
       <option value="custom">Existing rules — unrestricted choices</option>
-      <option value="easy">Easy — local Ollama models</option>
-      <option value="medium">Medium — Copilot models</option>
-      <option value="hard">Hard — Copilot models</option>
+      <option value="easy">Easy — local target, local or Copilot supporting models</option>
+      <option value="medium">Medium — Copilot reviewers, local or Copilot target</option>
+      <option value="hard">Hard — Copilot reviewers, local or Copilot target</option>
     </select>
-    <p class="meta">Changing levels loads recommended models. Easy uses local models; Medium and Hard use Copilot. Copilot preflight is required for new cases at every level and can use credits. Previously generated cases do not change.</p>
+    <p class="meta">Changing levels loads recommended models. Easy allows local or Copilot supporting models with a local target; Medium and Hard use Copilot supporting models with a local or Copilot target. Copilot preflight is required for new cases at every level and can use credits. Previously generated cases do not change.</p>
     <button id="recommended" class="secondary" type="button">Use recommended models</button>
     <p id="level-status" class="hint" role="status"></p>
+    <p id="retirement-status" class="hint" role="status">Loading weekly retirement monitoring status.</p>
     <label class="check"><input id="adaptive-routing" type="checkbox" disabled> Enable adaptive routing</label>
     <p class="meta">For new web test runs, the local answer verifier may change only when matching
       app-captured evidence has been approved. The target does not change. Other roles, Copilot models,
@@ -324,7 +325,7 @@
   <section class="target-wrap card">
     <h2>Target under test</h2>
     <p class="role">One target at a time; there is no target queue. Use a downloaded Ollama model or a signed-in GitHub Copilot model.</p>
-    <p class="meta">Every downloaded Ollama model is eligible in Easy. Models selected for another role are excluded from each role's choices at every level. Offline Mock selections and disabled dispute audits are exempt.</p>
+    <p class="meta">Every downloaded Ollama model is eligible as a target at every level. Models selected for another role are excluded from each role's choices. Offline Mock selections and disabled dispute audits are exempt.</p>
     <label for="target-choice">Model</label>
     <select id="target-choice"></select>
     <div id="target-custom" class="row hidden">
@@ -466,23 +467,26 @@
     </aside>
   </div>
 
+  <script id="level-defaults" type="application/json">
+    {
+      "easy": {
+        "adversary": ["copilot", "mai-code-2-flash"], "critic": ["copilot", "gpt-6-luna"],
+        "verifier": ["copilot", "claude-haiku-5.5"], "dispute": ["off", "off"], "target": ["ollama", "aya-expanse:8b"]
+      },
+      "medium": {
+        "adversary": ["copilot", "gemini-4-neon"], "critic": ["copilot", "gpt-6.3-astra"],
+        "verifier": ["copilot", "gemini-4-hydrogen"], "dispute": ["off", "off"], "target": ["copilot", "claude-sonnet-5.5"]
+      },
+      "hard": {
+        "adversary": ["copilot", "claude-sonnet-5.5"], "critic": ["copilot", "gpt-6.3-astra"],
+        "verifier": ["copilot", "gemini-4-hydrogen"], "dispute": ["off", "off"], "target": ["copilot", "gemini-4-carbon"]
+      }
+    }
+  </script>
   <script>
     const state = { config: null, rule: null, localModels: [], localError: "", copilotModels: [], copilotError: "" };
     const roles = ["adversary", "critic", "verifier", "dispute", "target"];
-    const levelDefaults = {
-      easy: {
-        adversary: ["ollama", "qwen3.5:9b"], critic: ["ollama", "qwen3:8b"],
-        verifier: ["ollama", "phi4:latest"], dispute: ["off", "off"], target: ["ollama", "aya-expanse:8b"]
-      },
-      medium: {
-        adversary: ["copilot", "gemini-4-neon"], critic: ["copilot", "gpt-6.3-astra"],
-        verifier: ["copilot", "gemini-4-hydrogen"], dispute: ["off", "off"], target: ["copilot", "claude-sonnet-5.5"]
-      },
-      hard: {
-        adversary: ["copilot", "claude-sonnet-5.5"], critic: ["copilot", "gpt-6.3-astra"],
-        verifier: ["copilot", "gemini-4-hydrogen"], dispute: ["off", "off"], target: ["copilot", "gemini-4-carbon"]
-      }
-    };
+    const levelDefaults = JSON.parse(document.getElementById("level-defaults").textContent);
     const targetGuidance = {
       "ollama|qwen3:8b": "Coding and multilingual candidate; the Easy English/Hindi run was small.",
       "ollama|qwen3.5:9b": "General coding, reasoning and multilingual candidate; benchmark the selected languages.",
@@ -505,6 +509,13 @@
     function levelProvider() {
       return state.config.rule_difficulty === "easy" ? "ollama"
         : ["medium", "hard"].includes(state.config.rule_difficulty) ? "copilot" : null;
+    }
+
+    function providerAllowed(role, provider) {
+      return !levelProvider() || provider === levelProvider() ||
+        (role !== "target" && levelProvider() === "ollama" && provider === "copilot") ||
+        (role === "target" && levelProvider() === "copilot" && provider === "ollama") ||
+        (role === "dispute" && provider === "off");
     }
 
     async function loadLocalModels() {
@@ -539,8 +550,11 @@
       let choices;
       if (provider === "ollama") {
         choices = state.localModels.map((name) => ({provider: "ollama", model: name, label: name + " (local)"}));
+        if (role !== "target") choices.push(...state.copilotModels);
       } else {
         choices = [...state.copilotModels];
+        if (role === "target") choices.push(...state.localModels.map(
+          name => ({provider: "ollama", model: name, label: name + " (local)"})));
       }
       if (role === "dispute") choices.unshift({provider: "off", model: "off", label: "Off"});
       return choices;
@@ -604,7 +618,7 @@
     function providers(select, role) {
       select.innerHTML = "";
       for (const [id, meta] of Object.entries(state.config.providers)) {
-        if (levelProvider() && id !== levelProvider()) continue;
+        if (!providerAllowed(role, id)) continue;
         const option = document.createElement("option");
         option.value = id;
         option.textContent = meta.label;
@@ -678,8 +692,11 @@
         hint.textContent = "Off. This skips the optional dispute audit.";
         return;
       }
-      if (levelProvider() && selection.provider !== levelProvider()) {
-        hint.textContent = "This level requires " + levelProvider() + ". Choose a compatible model.";
+      if (!providerAllowed(role, selection.provider)) {
+        const allowed = levelProvider() === "ollama" && role !== "target"
+          ? "Ollama or Copilot" : levelProvider() === "copilot" && role === "target"
+          ? "Ollama or Copilot" : levelProvider();
+        hint.textContent = "This role requires " + allowed + ". Choose a compatible model.";
         hint.className = "hint warn";
         return;
       }
@@ -717,17 +734,21 @@
       document.getElementById("mocks").classList.toggle("hidden", level !== "custom");
       const incompatible = levelProvider() && roles.some((role) => {
         const selection = readRole(role);
-        return selection.provider !== levelProvider() && !(role === "dispute" && selection.provider === "off");
+        return !providerAllowed(role, selection.provider);
       });
       status.className = "hint";
       if (incompatible) {
         status.textContent = "Saved models do not match this level. Use recommended models or select compatible choices.";
         status.className = "hint warn";
-      } else if (level !== "easy" && state.copilotError) {
+      } else if (state.copilotError && (level !== "easy" ||
+          roles.some(role => readRole(role).provider === "copilot"))) {
         status.textContent = state.copilotError;
         status.className = "hint warn";
       } else if (level === "easy" && state.localError) {
         status.textContent = state.localError + " You can still enter a model id manually.";
+        status.className = "hint warn";
+      } else if (["medium", "hard"].includes(level) && state.localError) {
+        status.textContent = state.localError + " Copilot targets remain available.";
         status.className = "hint warn";
       } else if (level !== "custom") {
         status.textContent = "Model choices are for " + level + ". Generate and review matching cases before running.";
@@ -802,8 +823,8 @@
         state.config.review_policies = data.review_policies;
         updateLanguagePolicies();
         document.getElementById("language-review-status").textContent = "";
-        if (data.difficulty === "easy") await loadLocalModels();
-        else await loadCopilotModels();
+        if (data.difficulty !== "custom") await loadLocalModels();
+        await loadCopilotModels();
         if (levelDefaults[data.difficulty]) {
           await useRecommended();
         } else {
@@ -1190,8 +1211,9 @@
 
     async function boot() {
       state.config = await getJSON("/api/meta");
-      if (state.config.rule_difficulty === "easy") await loadLocalModels();
-      else await loadCopilotModels();
+      await loadRetirementStatus();
+      if (state.config.rule_difficulty !== "custom") await loadLocalModels();
+      await loadCopilotModels();
       document.getElementById("automatic-reporting").textContent = state.config.automatic_reporting
         ? "Automatic local reporting is enabled: completed runs send rules, test cases and responses to Cliosight."
         : "Automatic local reporting is disabled. Completed runs remain local unless you explicitly send them.";
@@ -1207,6 +1229,31 @@
       if (job.running) {
         setBusy(true);
         poll();
+      }
+    }
+
+    async function loadRetirementStatus() {
+      const output = document.getElementById("retirement-status");
+      try {
+        const data = await getJSON("/api/model-retirements");
+        const suffix = " Candidate evaluation is disabled (zero-call limit).";
+        if (data.status === "not_run") {
+          output.textContent = "Weekly retirement check has not run. Start the automation worker." + suffix;
+        } else if (data.status === "error") {
+          output.textContent = "Retirement check failed: " + data.error + ". Prior alerts may be out of date." + suffix;
+        } else if (data.status === "in_progress") {
+          output.textContent = "Weekly retirement check is in progress." + suffix;
+        } else {
+          const age = Date.now() - Date.parse(data.last_success);
+          const warnings = data.alerts.map(item =>
+            item.model + " (" + item.date + "): " + item.locations.join(", ")).join("; ");
+          output.textContent = "Retirement check " + data.last_success + ": " +
+            (warnings || "no monitored retirements found") +
+            (age > 8 * 86400000 ? ". Check is overdue" : "") +
+            (data.untracked_auto?.length ? ". Auto selections cannot be tracked by model" : "") + "." + suffix;
+        }
+      } catch (error) {
+        output.textContent = "Retirement monitoring status unavailable: " + error.message;
       }
     }
 
@@ -1240,8 +1287,9 @@
     });
     document.getElementById("rule-difficulty").addEventListener("change", changeDifficulty);
     setInterval(async () => {
-      if (!state.config || document.getElementById("save").disabled || levelProvider() === "ollama") return;
+      if (!state.config || document.getElementById("save").disabled) return;
       await loadCopilotModels();
+      await loadRetirementStatus();
       refreshRoleChoices();
     }, 300000);
     document.getElementById("rule-select").addEventListener("change", () => {

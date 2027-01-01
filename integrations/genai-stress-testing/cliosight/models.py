@@ -142,7 +142,7 @@ def validate_config(data):
     return selections
 
 
-def validate_difficulty(difficulty, selections):
+def validate_difficulty(difficulty, selections, *, allow_easy_copilot_support=False):
     provider = {"easy": "ollama", "medium": "copilot", "hard": "copilot"}.get(difficulty)
     if not provider:
         return
@@ -151,6 +151,11 @@ def validate_difficulty(difficulty, selections):
         if selected is None:
             selected = role_config(role)
         if role == "dispute" and selected[0] == "off":
+            continue
+        if (difficulty == "easy" and allow_easy_copilot_support and role != "target"
+                and selected[0] == "copilot"):
+            continue
+        if role == "target" and difficulty in ("medium", "hard") and selected[0] == "ollama":
             continue
         if selected[0] != provider:
             raise ConfigError("%s requires %s for %s; select compatible models first"

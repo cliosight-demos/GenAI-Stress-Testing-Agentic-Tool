@@ -135,7 +135,17 @@ cache every five minutes while idle. Missing, stale and failed discovery are
 shown explicitly. The worker refreshes once per 24 hours while running.
 
 This discovery does not call models, download models, run evaluations or
-change roles. Automatic retirement handling is not implemented. The first
+change roles. Separately, the automation worker checks GitHub's published
+retirement table weekly for the web tier presets, saved roles, baseline reviewer
+panels, and fixed preflight and review models. The GenAI page shows the latest
+check, affected roles and failures. The worker must be running; an offline
+worker cannot check on schedule. GitHub may announce changes before updating
+its table, and Auto selections do not identify a fixed model.
+
+The retirement watch makes no model calls: the configured evaluation limit is
+zero, so it only alerts and does not evaluate candidates or replace models.
+Changing this requires an explicit evaluation budget and implementation of
+the evaluation workflow. The first
 registered Cliosight account can read discovery status at
 `GET /api/ai/model-discovery`.
 

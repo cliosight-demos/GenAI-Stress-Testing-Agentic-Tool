@@ -45,6 +45,7 @@ LOGGER = logging.getLogger("cliosight.worker")
 # Row summaries are written a few rows at a time, so due workflows are not kept waiting.
 SUMMARY_ROWS_PER_PASS = 10
 MODEL_DISCOVERY_CHECK_SECONDS = 300
+RETIREMENT_CHECK_SECONDS = 300
 ROLE_REVIEW_CHECK_SECONDS = 30
 ROLE_CAPTURE_CHECK_SECONDS = 30
 GENAI_DIR = Path(__file__).resolve().parent / "integrations" / "genai-stress-testing"
@@ -127,6 +128,8 @@ class Worker:
         self.busy = False
         self._discovery_thread = None
         self._last_discovery_check = float("-inf")
+        self._retirement_thread = None
+        self._last_retirement_check = float("-inf")
         self._role_review_thread = None
         self._last_role_review_check = float("-inf")
         self._role_capture_thread = None
@@ -264,6 +267,27 @@ class Worker:
         self._discovery_thread = threading.Thread(target=self._run_model_discovery,
                                                   name="model-discovery")
         self._discovery_thread.start()
+
+    def _run_retirement_check(self) -> None:
+        python = os.environ.get("CLIOSIGHT_GENAI_PYTHON", sys.executable)
+        try:
+            subprocess.run(
+                [python, "-m", "cliosight.retirement_watch", "--state",
+                 str(self.state_dir.parent / "model-retirements.json")],
+                cwd=GENAI_DIR, check=True, timeout=60,
+            )
+        except (OSError, subprocess.CalledProcessError, subprocess.TimeoutExpired) as exc:
+            LOGGER.error("Retirement monitoring failed: %s", exc)
+
+    def start_retirement_check(self) -> None:
+        now = time.monotonic()
+        if (now - self._last_retirement_check < RETIREMENT_CHECK_SECONDS
+                or (self._retirement_thread is not None and self._retirement_thread.is_alive())):
+            return
+        self._last_retirement_check = now
+        self._retirement_thread = threading.Thread(target=self._run_retirement_check,
+                                                   name="model-retirements")
+        self._retirement_thread.start()
 
     @contextmanager
     def connect(self) -> Iterator[sqlite3.Connection]:
@@ -561,6 +585,7 @@ def main() -> None:
     last_cleanup = float("-inf")
     while not stop.is_set():
         worker.start_model_discovery()
+        worker.start_retirement_check()
         worker.start_role_review()
         worker.start_role_capture()
         worker.pass_once(stop)

@@ -749,6 +749,81 @@ class UiApi(unittest.TestCase):
             self._json("POST", "/api/config", {**local, "difficulty": "hard"})
         self.assertIn("Hard requires copilot", json.loads(caught.exception.read())["error"])
 
+    def test_easy_web_allows_copilot_support_with_a_local_target(self):
+        preset_dir = Path(web.APP.rules, "presets")
+        preset_dir.mkdir()
+        (preset_dir / "easy_fee.md").write_text("Easy", encoding="utf-8")
+        self._json("POST", "/api/rule-difficulty", {"difficulty": "easy"})
+        config = {
+            "adversary": {"provider": "copilot", "model": "gemini-4-neon"},
+            "critic": {"provider": "copilot", "model": "gpt-6.3-astra"},
+            "verifier": {"provider": "copilot", "model": "gemini-4-hydrogen"},
+            "dispute": {"provider": "copilot", "model": "claude-sonnet-5.5"},
+            "target": {"provider": "ollama", "model": "gemma3:4b"},
+            "difficulty": "easy",
+        }
+        status, saved = self._json("POST", "/api/config", config)
+        self.assertEqual(status, 200)
+        for role in ("adversary", "critic", "verifier", "dispute"):
+            self.assertEqual(saved["saved"][role], config[role])
+        self.assertEqual(saved["saved"]["target"], config["target"])
+        with patch.object(web, "run_action") as action:
+            status, _ = self._json("POST", "/api/job", {
+                "action": "generate", "difficulty": "easy", "languages": ["en"],
+            })
+            self.assertEqual(status, 202)
+            self.assertIsNone(self._wait_job()["error"])
+            action.assert_called_once()
+        config["dispute"] = {"provider": "off", "model": "off"}
+        self._json("POST", "/api/config", config)
+        config["target"] = {"provider": "copilot", "model": "claude-sonnet-5.5"}
+        with self.assertRaises(urllib.error.HTTPError) as caught:
+            self._json("POST", "/api/config", config)
+        self.assertIn("Easy requires ollama", json.loads(caught.exception.read())["error"])
+        with self.assertRaisesRegex(models.ConfigError, "Easy requires ollama"):
+            models.validate_difficulty("easy", models.validate_config({
+                **config, "target": {"provider": "ollama", "model": "gemma3:4b"},
+            }))
+
+    def test_medium_and_hard_accept_local_targets_but_keep_copilot_supporting_roles(self):
+        preset_dir = Path(web.APP.rules, "presets")
+        preset_dir.mkdir()
+        (preset_dir / "medium_fee.md").write_text("Medium", encoding="utf-8")
+        Path(web.APP.rules, "deposit_interest.md").write_text("Hard", encoding="utf-8")
+        config = {
+            "adversary": {"provider": "copilot", "model": "gemini-4-neon"},
+            "critic": {"provider": "copilot", "model": "gpt-6.3-astra"},
+            "verifier": {"provider": "copilot", "model": "gemini-4-hydrogen"},
+            "dispute": {"provider": "off", "model": "off"},
+        }
+        for difficulty in ("medium", "hard"):
+            self._json("POST", "/api/rule-difficulty", {"difficulty": difficulty})
+            for model in ("qwen3.6:27b", "gemma3:4b", "phi4:latest"):
+                with self.subTest(difficulty=difficulty, model=model):
+                    target = {"provider": "ollama", "model": model}
+                    status, result = self._json("POST", "/api/config", {
+                        **config, "target": target, "difficulty": difficulty,
+                    })
+                    self.assertEqual(status, 200)
+                    self.assertEqual(result["saved"]["target"], target)
+                    self.assertEqual(role_config("target"), ("ollama", model))
+            for role in ("adversary", "critic", "verifier"):
+                with self.subTest(difficulty=difficulty, role=role):
+                    with self.assertRaises(urllib.error.HTTPError) as caught:
+                        self._json("POST", "/api/config", {
+                            **config, role: {"provider": "ollama", "model": "phi4"},
+                            "target": {"provider": "ollama", "model": "gemma3:4b"},
+                            "difficulty": difficulty,
+                        })
+                    self.assertEqual(caught.exception.code, 400)
+                    self.assertIn("requires copilot", json.loads(caught.exception.read())["error"])
+            with self.assertRaises(urllib.error.HTTPError) as caught:
+                self._json("POST", "/api/config", {
+                    **config, "target": {"provider": "mock", "model": "mock"},
+                    "difficulty": difficulty,
+                })
+            self.assertEqual(caught.exception.code, 400)
+
     def test_difficulty_presets_persist_and_route_to_selected_rule(self):
         preset_dir = os.path.join(web.APP.rules, "presets")
         os.makedirs(preset_dir)
