@@ -1,8 +1,9 @@
-# Cliosight and GenAI stress testing
+# Cliosight and GenAI stress testing 
 
-Team - Cliosight    
-Team member - Jigisha Aryya    
-Project status - Active development with Github copilot for IDE    
+Team - **Cliosight**     
+Team member - **Jigisha Aryya**  
+Project status - **Active development with GitHub Copilot for IDE**
+
 <hr/>
 
 This Cliosight app is a **smaller implementation of Template #6,
@@ -11,14 +12,6 @@ This Cliosight app is a **smaller implementation of Template #6,
 testing and automation to support better model choices as performance changes.
 An automated improvement loop is a future goal. This hackathon project is a
 local prototype, not the production Cliosight platform.
-
-**One of Cliosight’s goals:** Make capabilities and limitations measurable and
-trustworthy through continuous, evidence-based evaluation.
-
-**How this project aligns:** This project demonstrates that Cliosight can be
-an **instrument for achieving that goal**: it brings together multilingual
-stress testing, model evaluation and reporting to support better-informed
-model choices.
 
 
 ## Solution overview and key features (tentative)
